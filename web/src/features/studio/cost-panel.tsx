@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useUsageQuery } from '@/hooks/use-api'
-import { formatDuration } from '@/lib/api'
+import { formatDuration, money } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -8,11 +8,6 @@ import { Progress } from '@/components/ui/progress'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const WINDOWS = [1, 7, 30, 90] as const
-
-function money(value: number | null | undefined) {
-  if (value === null || value === undefined) return '—'
-  return value === 0 ? '$0.00' : `$${value.toFixed(value < 0.01 ? 6 : 4)}`
-}
 
 /** Cost observer: recorded spend per provider/tier/model against the budget. */
 export function CostPanel() {

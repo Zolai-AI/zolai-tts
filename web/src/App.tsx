@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -58,7 +58,7 @@ import {
 } from '@/components/ai-elements/audio-player'
 import { AudioLines, BadgeCheck, Mic, Settings, Wallet } from 'lucide-react'
 
-import { queryKeys } from '@/lib/api'
+import { formatDuration, money, queryKeys } from '@/lib/api'
 import {
   useCatalogsQueries,
   useHealthQuery,
@@ -78,6 +78,16 @@ import type { Catalog, SynthesizeResponse } from '@/lib/types'
 
 const LANGUAGES = ['ted', 'zolai', 'zomi', 'en'] as const
 const CUSTOM = '__custom__' 
+
+/** Label/value pair for the result summary. */
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="font-medium">{children}</dd>
+    </div>
+  )
+}
 
 function StudioView() {
   const queryClient = useQueryClient()
@@ -427,11 +437,65 @@ function StudioView() {
                 <AlertDescription>{result.error}</AlertDescription>
               </Alert>
             ) : null}
-            <ScrollArea className="bg-muted rounded-md p-3 text-xs">
-              <pre className="whitespace-pre-wrap break-all">
-                {result ? JSON.stringify(result, null, 2) : 'No result yet.'}
-              </pre>
-            </ScrollArea>
+            {result?.reasons?.length ? (
+              <Alert variant="destructive">
+                <AlertTitle>Blocked before the call</AlertTitle>
+                <AlertDescription>
+                  <ul className="list-disc pl-4">
+                    {result.reasons.map((reason) => (
+                      <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            {result?.run || result?.estimate ? (
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
+                {result.run ? (
+                  <Fact label="Provider">
+                    {result.run.provider}
+                    {result.run.model ? ` · ${result.run.model}` : ''}
+                  </Fact>
+                ) : null}
+                {result.run ? (
+                  <Fact label="Tier">
+                    <Badge variant="outline">{result.run.tier ?? 'unknown'}</Badge>
+                  </Fact>
+                ) : null}
+                {result.run ? <Fact label="Format">{result.run.format ?? '—'}</Fact> : null}
+                {result.run ? (
+                  <Fact label="Audio">{formatDuration(result.run.duration_seconds)}</Fact>
+                ) : null}
+                {result.run ? (
+                  <Fact label="Stored">{result.run.storage_backend ?? 'local'}</Fact>
+                ) : null}
+                {result.estimate ? (
+                  <Fact label="Estimated cost">
+                    {result.estimate.estimated_usd === null
+                      ? 'unknown'
+                      : money(result.estimate.estimated_usd)}
+                  </Fact>
+                ) : null}
+                {result.budget ? (
+                  <Fact label="Budget">
+                    {result.budget.allowed ? 'within limits' : 'over limit'}
+                  </Fact>
+                ) : null}
+                {result.estimate ? (
+                  <div className="col-span-2 text-muted-foreground sm:col-span-3">
+                    {result.estimate.basis}
+                  </div>
+                ) : null}
+              </dl>
+            ) : null}
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-foreground">Raw response</summary>
+              <ScrollArea className="bg-muted mt-2 max-h-64 rounded-md p-3 text-xs">
+                <pre className="whitespace-pre-wrap break-all">
+                  {result ? JSON.stringify(result, null, 2) : 'No result yet.'}
+                </pre>
+              </ScrollArea>
+            </details>
           </CardContent>
         </Card>
       </div>

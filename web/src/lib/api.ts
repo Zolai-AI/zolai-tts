@@ -125,6 +125,12 @@ export function formatBytes(value: number | null | undefined): string {
   return `${(value / 1024 / 1024).toFixed(2)} MB`
 }
 
+/** USD display. `null` means unknown, which is not the same as zero. */
+export function money(value: number | null | undefined): string {
+  if (value === null || value === undefined) return 'unknown'
+  return value === 0 ? '$0.00' : `$${value.toFixed(value < 0.01 ? 6 : 4)}`
+}
+
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return '—'
   if (seconds < 60) return `${seconds.toFixed(2)} s`
