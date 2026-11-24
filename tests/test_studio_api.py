@@ -30,8 +30,8 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.delenv("ZOLAI_TTS_GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("ZOLAI_TTS_OPENROUTER_API_KEY", raising=False)
 
-    from zolai_tts.db import engine as engine_module
     from zolai_tts import secrets as secrets_module
+    from zolai_tts.db import engine as engine_module
 
     engine_module.reset_database()
     secrets_module.clear()  # session store is process-wide; isolate per test
