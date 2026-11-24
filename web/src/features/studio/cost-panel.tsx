@@ -137,7 +137,9 @@ function Breakdown() {
                 <TableCell className="text-right">{row.calls}</TableCell>
                 <TableCell className="text-right">{row.characters.toLocaleString()}</TableCell>
                 <TableCell className="text-right">{formatDuration(row.audio_seconds)}</TableCell>
-                <TableCell className="text-right">{money(row.cost_usd)}</TableCell>
+                <TableCell className="text-right">
+                  <CostCell usd={row.cost_usd} unpriced={row.unpriced_calls} />
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -162,13 +164,37 @@ function Breakdown() {
                   <TableCell className="max-w-[16rem] truncate font-mono text-xs">{row.model}</TableCell>
                   <TableCell>{row.tier}</TableCell>
                   <TableCell className="text-right">{row.calls}</TableCell>
-                  <TableCell className="text-right">{money(row.cost_usd)}</TableCell>
+                  <TableCell className="text-right">
+                    <CostCell usd={row.cost_usd} unpriced={row.unpriced_calls} />
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </div>
       )}
+
+      {usage.data.totals.unpriced_calls > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {usage.data.totals.unpriced_calls} call(s) had no published price. Their cost is shown as
+          unknown — never estimated, and never counted as free.
+        </p>
+      )}
     </div>
   )
+}
+
+/** Spend for a group, honest about calls that could not be priced. */
+function CostCell({ usd, unpriced }: { usd: number; unpriced: number }) {
+  if (unpriced > 0 && usd === 0) {
+    return <span className="text-muted-foreground">unknown ({unpriced})</span>
+  }
+  if (unpriced > 0) {
+    return (
+      <span title={`${unpriced} call(s) with no published price`}>
+        {money(usd)} + {unpriced} ?
+      </span>
+    )
+  }
+  return <>{money(usd)}</>
 }

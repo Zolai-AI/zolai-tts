@@ -144,6 +144,13 @@ def cmd_db(args: argparse.Namespace) -> int:
         _print(f"usage rows updated: {result['usage_updated']}")
         return 0
 
+    if action == "repair-costs":
+        result = repo.repair_unpriced_costs()
+        _print(f"usage rows un-set to unknown: {result['usage_events']}")
+        _print(f"run rows un-set to unknown: {result['runs']}")
+        _print("Paid calls with no published price are recorded as unknown, not free.")
+        return 0
+
     if action == "storage":
         from .storage import build_storage
 
@@ -839,6 +846,11 @@ def build_parser() -> argparse.ArgumentParser:
         "reclassify-tiers", help="Re-derive free/paid from official signals (tiers change often)"
     )
     db_reclass.set_defaults(func=cmd_db)
+    db_repair = db_sub.add_parser(
+        "repair-costs",
+        help="Record paid calls that had no published price as unknown instead of $0",
+    )
+    db_repair.set_defaults(func=cmd_db)
     db_migrate = db_sub.add_parser(
         "migrate", help="Import legacy JSON run/recording sidecars into the database"
     )

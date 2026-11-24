@@ -273,6 +273,8 @@ export interface UsageProviderRow {
   characters: number
   audio_seconds: number
   cost_usd: number
+  /** Paid calls with no published price — spend here is a floor, not zero. */
+  unpriced_calls: number
 }
 
 export interface UsageModelRow {
@@ -281,12 +283,19 @@ export interface UsageModelRow {
   tier: string
   calls: number
   cost_usd: number
+  unpriced_calls: number
 }
 
 export interface UsageResponse {
   ok: true
   window_days: number
-  totals: { calls: number; characters: number; audio_seconds: number; cost_usd: number }
+  totals: {
+    calls: number
+    characters: number
+    audio_seconds: number
+    cost_usd: number
+    unpriced_calls: number
+  }
   by_provider: UsageProviderRow[]
   by_model: UsageModelRow[]
   budget: BudgetLimits

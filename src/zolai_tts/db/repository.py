@@ -11,7 +11,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from .engine import Database
@@ -437,7 +437,7 @@ class Repository:
                     tier=event.get("tier") or "unknown",
                     characters=int(event.get("characters") or 0),
                     audio_seconds=float(event.get("audio_seconds") or 0.0),
-                    cost_usd=float(event.get("cost_usd") or 0.0),
+                    cost_usd=_cost_or_none(event.get("cost_usd")),
                     run_id=event.get("run_id"),
                 )
             )
@@ -448,10 +448,13 @@ class Repository:
         with self._session() as session:
             totals_row = session.exec(
                 select(
-                    func.count(C(UsageEvent.id)),
-                    func.coalesce(func.sum(UsageEvent.characters), 0),
-                    func.coalesce(func.sum(UsageEvent.audio_seconds), 0.0),
-                    func.coalesce(func.sum(UsageEvent.cost_usd), 0.0),
+                    *[
+                        func.count(C(UsageEvent.id)),
+                        func.coalesce(func.sum(C(UsageEvent.characters)), 0),
+                        func.coalesce(func.sum(C(UsageEvent.audio_seconds)), 0.0),
+                        func.coalesce(func.sum(C(UsageEvent.cost_usd)), 0.0),
+                        func.sum(case((C(UsageEvent.cost_usd).is_(None), 1), else_=0)),
+                    ]
                 ).where(C(UsageEvent.created_at) >= since)
             ).one()
             by_provider = session.exec(
@@ -463,6 +466,7 @@ class Repository:
                         func.coalesce(func.sum(C(UsageEvent.characters)), 0),
                         func.coalesce(func.sum(C(UsageEvent.audio_seconds)), 0.0),
                         func.coalesce(func.sum(C(UsageEvent.cost_usd)), 0.0),
+                        func.sum(case((C(UsageEvent.cost_usd).is_(None), 1), else_=0)),
                     ]
                 )
                 .where(C(UsageEvent.created_at) >= since)
@@ -477,6 +481,7 @@ class Repository:
                         C(UsageEvent.tier),
                         func.count(C(UsageEvent.id)),
                         func.coalesce(func.sum(C(UsageEvent.cost_usd)), 0.0),
+                        func.sum(case((C(UsageEvent.cost_usd).is_(None), 1), else_=0)),
                     ]
                 )
                 .where(C(UsageEvent.created_at) >= since, C(UsageEvent.model_slug) != "")
@@ -492,6 +497,8 @@ class Repository:
                 "characters": int(totals_row[1] or 0),
                 "audio_seconds": round(float(totals_row[2] or 0.0), 3),
                 "cost_usd": round(float(totals_row[3] or 0.0), 6),
+                # Calls whose price is not published: spend here is a floor, not zero.
+                "unpriced_calls": int(totals_row[4] or 0),
             },
             "by_provider": [
                 {
@@ -501,6 +508,7 @@ class Repository:
                     "characters": int(row[3] or 0),
                     "audio_seconds": round(float(row[4] or 0.0), 3),
                     "cost_usd": round(float(row[5] or 0.0), 6),
+                    "unpriced_calls": int(row[6] or 0),
                 }
                 for row in by_provider
             ],
@@ -511,6 +519,7 @@ class Repository:
                     "tier": row[2],
                     "calls": int(row[3] or 0),
                     "cost_usd": round(float(row[4] or 0.0), 6),
+                    "unpriced_calls": int(row[5] or 0),
                 }
                 for row in by_model
             ],
@@ -525,6 +534,42 @@ class Repository:
                 )
             ).one()
         return float(value or 0.0)
+
+    def repair_unpriced_costs(self) -> dict[str, int]:
+        """Null out spend that a paid call could not actually be priced as.
+
+        Before ``usage_events.cost_usd`` became nullable, an unknown estimate was
+        coerced to ``0.0``, which reads as "this paid call was free". A zero on a
+        free or free-local row is a real, known price and is left alone.
+        """
+        repaired = 0
+        with self._session() as session:
+            rows = session.exec(
+                select(UsageEvent).where(
+                    C(UsageEvent.tier).notin_(["free", "free-local"]),
+                    C(UsageEvent.cost_usd) == 0.0,
+                )
+            ).all()
+            for row in rows:
+                row.cost_usd = None
+                session.add(row)
+                repaired += 1
+            session.commit()
+        return {"usage_events": repaired, "runs": self._repair_run_costs()}
+
+    def _repair_run_costs(self) -> int:
+        repaired = 0
+        with self._session() as session:
+            for row in session.exec(
+                select(Run).where(
+                    C(Run.tier).notin_(["free", "free-local"]), C(Run.cost_usd) == 0.0
+                )
+            ).all():
+                row.cost_usd = None
+                session.add(row)
+                repaired += 1
+            session.commit()
+        return repaired
 
     def reclassify_tiers(self) -> dict[str, int]:
         """Re-derive free/paid from the official signals after a rule change.
@@ -601,6 +646,16 @@ class Repository:
             for name, model in targets.items():
                 out[name] = int(session.exec(select(func.count()).select_from(model)).one())
         return out
+
+
+def _cost_or_none(value: Any) -> float | None:
+    """Keep an unpriced call as NULL. Only a real number means a known cost."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _to_dt(value: Any) -> datetime | None:

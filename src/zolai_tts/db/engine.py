@@ -86,11 +86,20 @@ def build_engine(url: str) -> Engine:
         def _sqlite_pragmas(
             dbapi_connection: Any, _record: Any
         ) -> None:  # pragma: no cover - driver hook
+            # pysqlite implicitly commits before DDL, which would make a schema
+            # sync's DROP/CREATE pair non-rollbackable. Taking the driver out of
+            # implicit-transaction mode and issuing BEGIN ourselves makes SQLite
+            # DDL transactional, the same guarantee PostgreSQL already gives.
+            dbapi_connection.isolation_level = None
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA busy_timeout=15000")
             cursor.close()
+
+        @event.listens_for(engine, "begin")
+        def _sqlite_begin(conn: Any) -> None:  # pragma: no cover - driver hook
+            conn.exec_driver_sql("BEGIN")
 
     return engine
 
@@ -121,13 +130,15 @@ class Database:
     def init_schema(self) -> None:
         """Create missing tables, then add columns missing from existing ones.
 
-        ``create_all`` is create-only: it never alters a table that already
-        exists, so a model field added after first run would silently 500 on
-        every query. This sync is strictly additive (``ALTER TABLE ADD COLUMN``)
-        and never drops or rewrites anything, on either dialect.
+        ``create_all`` is create-only, so a model field added after the first run
+        would silently 500 every query. ``sync_schema`` then applies the changes
+        that matter to this studio — new columns, and columns the model relaxed
+        to nullable — additively, and rolls back if a step cannot be verified.
         """
         SQLModel.metadata.create_all(self.engine)
-        sync_additive_columns(self.engine)
+        from .migrations import sync_schema
+
+        sync_schema(self.engine)
         self._created = True
 
     @contextmanager
@@ -150,67 +161,6 @@ class Database:
 
 
 _DEFAULT: Database | None = None
-
-
-def sync_additive_columns(engine: Engine) -> list[str]:
-    """Add model columns that an existing table lacks (strictly additive).
-
-    ``create_all`` is create-only, so a field added to a model after the first
-    run would make every query fail with "no such column". This issues one
-    ``ALTER TABLE … ADD COLUMN`` per missing column — never a drop, type change
-    or rewrite — so it is safe on SQLite and PostgreSQL alike.
-    """
-    from sqlalchemy import inspect
-
-    inspector = inspect(engine)
-    added: list[str] = []
-    for table in SQLModel.metadata.sorted_tables:
-        if not inspector.has_table(table.name):
-            continue  # create_all just made it complete
-        existing = {column["name"] for column in inspector.get_columns(table.name)}
-        for column in table.columns:
-            if column.name in existing:
-                continue
-            sql = _add_column_sql(engine.dialect, table.name, column)
-            with engine.begin() as conn:
-                conn.exec_driver_sql(sql)
-            added.append(f"{table.name}.{column.name}")
-    return added
-
-
-def _add_column_sql(dialect: Any, table_name: str, column: Any) -> str:
-    quote = dialect.identifier_preparer.quote
-    sql_type = column.type.compile(dialect=dialect)
-    statement = f"ALTER TABLE {quote(table_name)} ADD COLUMN {quote(column.name)} {sql_type}"
-    scalar_default = (
-        column.default.arg
-        if column.default is not None and column.default.is_scalar
-        else _server_default(column)
-    )
-    if not column.nullable:
-        statement += f" NOT NULL DEFAULT {_literal(scalar_default, column.nullable)}"
-    elif scalar_default is not None:
-        statement += f" DEFAULT {_literal(scalar_default, True)}"
-    return statement
-
-
-def _server_default(column: Any) -> Any:
-    default = column.server_default
-    if default is None:
-        return None
-    arg = getattr(default, "arg", None)
-    return getattr(arg, "text", arg)
-
-
-def _literal(value: Any, nullable: bool) -> str:
-    if isinstance(value, bool):
-        return "1" if value else "0"
-    if isinstance(value, (int, float)):
-        return str(value)
-    if isinstance(value, str):
-        return "'" + value.replace("'", "''") + "'"
-    # No usable scalar: backfill history rows with a marker instead of failing.
-    return "NULL" if nullable else "'unknown'"
 
 
 def get_database(url: str | None = None) -> Database:

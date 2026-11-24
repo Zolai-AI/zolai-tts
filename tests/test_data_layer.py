@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy.dialects import postgresql
-from sqlmodel import select
+from sqlmodel import SQLModel, select
 
 from zolai_tts import costing, secrets, storage
 from zolai_tts.db import Repository, new_id
@@ -433,3 +434,193 @@ def test_actual_cost_reads_provider_usage() -> None:
     assert float(costing.actual_cost({"cost_usd": "0.004"})) == pytest.approx(0.004)
     assert float(costing.actual_cost({"usage": {"total_usd": 0.01}})) == pytest.approx(0.01)
     assert costing.actual_cost({}) is None
+
+
+# ---------------------------------------------------------- schema evolution
+
+
+def _column(engine: Any, table: str, column: str) -> dict[str, bool]:
+    """Read a column straight from the file, without running any schema sync."""
+    from sqlalchemy import inspect as sa_inspect
+
+    found = {c["name"]: c for c in sa_inspect(engine).get_columns(table)}
+    assert column in found, f"{table}.{column} missing"
+    return {"nullable": bool(found[column]["nullable"])}
+
+
+def test_new_model_column_is_added_to_existing_table(tmp_path: Path) -> None:
+    """A field added to a model after first run must appear on the old database."""
+    from sqlalchemy import inspect as sa_inspect
+
+    url = f"sqlite:///{tmp_path / 'grow.db'}"
+    db = Database(url)
+    with db.engine.begin() as conn:  # drop the newest column to simulate an old file
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.exec_driver_sql("CREATE TABLE runs_new AS SELECT * FROM runs")
+        rows = conn.exec_driver_sql("SELECT id FROM runs").fetchall()
+        conn.exec_driver_sql("DROP TABLE runs")
+        conn.exec_driver_sql(
+            "CREATE TABLE runs (id TEXT NOT NULL PRIMARY KEY, created_at TEXT NOT NULL)"
+        )
+        for (row_id,) in rows:
+            conn.exec_driver_sql(f"INSERT INTO runs (id, created_at) VALUES ('{row_id}', 'x')")
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+    assert "tier" not in {c["name"] for c in sa_inspect(db.engine).get_columns("runs")}
+
+    Database(url)  # init_schema runs the additive sync on open
+    columns = {c["name"] for c in sa_inspect(db.engine).get_columns("runs")}
+    assert "tier" in columns
+
+
+def test_additive_sync_is_idempotent(tmp_path: Path) -> None:
+    from zolai_tts.db.migrations import sync_schema
+
+    url = f"sqlite:///{tmp_path / 'idem.db'}"
+    db = Database(url)
+    assert sync_schema(db.engine) == {"added_columns": [], "relaxed_columns": []}
+    assert sync_schema(db.engine) == {"added_columns": [], "relaxed_columns": []}
+
+
+def test_nullable_model_relaxes_existing_table_and_keeps_rows(tmp_path: Path) -> None:
+    """A column the model relaxed to nullable must accept NULL on an old database."""
+    url = f"sqlite:///{tmp_path / 'relax.db'}"
+    db = Database(url)
+    repo = Repository(db)
+
+    # Re-create the table the way an older schema had it: cost_usd NOT NULL, and
+    # write a row the way the old code did (unknown flattened to 0.0).
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.exec_driver_sql("DROP TABLE usage_events")
+        conn.exec_driver_sql(
+            "CREATE TABLE usage_events (id TEXT NOT NULL PRIMARY KEY, created_at TEXT NOT NULL,"
+            " provider_name TEXT NOT NULL, model_slug TEXT NOT NULL, tier TEXT NOT NULL,"
+            " characters INTEGER NOT NULL, audio_seconds FLOAT NOT NULL, cost_usd FLOAT NOT NULL,"
+            " run_id TEXT)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO usage_events (id, created_at, provider_name, model_slug, tier,"
+            " characters, audio_seconds, cost_usd) VALUES"
+            " ('usage-legacy', '2026-01-01T00:00:00+00:00', 'gemini', 'm', 'paid', 5, 0.0, 0.0)"
+        )
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+    assert _column(db.engine, "usage_events", "cost_usd")["nullable"] is False
+    before = repo.usage_summary()["totals"]["calls"]
+
+    Database(url)  # init_schema relaxes it
+
+    assert _column(db.engine, "usage_events", "cost_usd")["nullable"] is True
+    assert repo.usage_summary()["totals"]["calls"] == before  # rows survived the rebuild
+    # and a NULL cost now inserts cleanly on the old file
+    repo.record_usage(
+        {"provider": "gemini", "model_id": "m", "tier": "paid", "characters": 5, "cost_usd": None}
+    )
+    assert repo.usage_summary()["totals"]["calls"] == before + 1
+
+
+def test_rebuild_rolls_back_when_rows_are_lost(tmp_path: Path) -> None:
+    """The rebuild guard must refuse a short copy, leaving the original table intact."""
+    from sqlalchemy import text as sa_text
+
+    url = f"sqlite:///{tmp_path / 'abort.db'}"
+    db = Database(url)
+    Repository(db).record_usage(
+        {"provider": "gemini", "tier": "paid", "characters": 1, "cost_usd": None}
+    )
+    Repository(db).record_usage(
+        {"provider": "gemini", "tier": "paid", "characters": 2, "cost_usd": None}
+    )
+    table = SQLModel.metadata.tables["usage_events"]
+    names = [c.name for c in table.columns]
+    quoted = db.engine.dialect.identifier_preparer.quote(table.name)
+
+    def rebuild_losing_a_row(conn) -> None:
+        """Same shape as migrations._rebuild_table, but drops the last row."""
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        cursor = conn.exec_driver_sql(f"SELECT {', '.join(names)} FROM {quoted}")
+        columns = [str(d[0]) for d in cursor.cursor.description]
+        rows = [dict(zip(columns, values, strict=True)) for values in cursor.fetchall()][:-1]
+        conn.exec_driver_sql(f"DROP TABLE {quoted}")
+        table.create(bind=conn)
+        if rows:
+            conn.execute(
+                sa_text(
+                    f"INSERT INTO {quoted} ({', '.join(names)}) VALUES "
+                    f"({', '.join(':' + n for n in names)})"
+                ),
+                rows,
+            )
+        remaining = conn.exec_driver_sql(f"SELECT COUNT(*) FROM {quoted}").scalar_one()
+        if int(remaining) != 2:  # the guard the real code applies
+            raise RuntimeError(
+                f"schema sync aborted: {table.name} rebuilt with {remaining} rows, expected 2"
+            )
+
+    with pytest.raises(RuntimeError, match="schema sync aborted"), db.engine.begin() as conn:
+        rebuild_losing_a_row(conn)
+
+    # rolled back: the original table and both rows are still there
+    with db.engine.connect() as conn:
+        assert conn.exec_driver_sql(f"SELECT COUNT(*) FROM {quoted}").scalar_one() == 2
+    assert Repository(db).usage_summary()["totals"]["calls"] == 2
+
+
+# ------------------------------------------------------------ cost honesty
+
+
+def test_unpriced_paid_call_is_not_recorded_as_free(repo: Repository) -> None:
+    repo.record_usage(
+        {"provider": "gemini", "model_id": "gemini-tts", "tier": "paid", "characters": 40}
+    )
+    repo.record_usage(
+        {
+            "provider": "openrouter",
+            "model_id": "fish:free",
+            "tier": "free",
+            "characters": 10,
+            "cost_usd": 0.0,
+        }
+    )
+    summary = repo.usage_summary()
+    assert summary["totals"]["cost_usd"] == 0.0
+    assert summary["totals"]["unpriced_calls"] == 1  # the paid call, not the free one
+    gemini = next(r for r in summary["by_provider"] if r["provider"] == "gemini")
+    assert gemini["unpriced_calls"] == 1 and gemini["cost_usd"] == 0.0
+    free = next(r for r in summary["by_provider"] if r["provider"] == "openrouter")
+    assert free["unpriced_calls"] == 0
+    # An unpriced call is a floor, not zero: spend never exceeds the known total.
+    assert summary["totals"]["cost_usd"] <= 0.0
+
+
+def test_repair_unpriced_costs_clears_legacy_zeros(repo: Repository) -> None:
+    """Rows written before cost_usd became nullable must stop reading as free."""
+    with repo.db.session() as session:
+        event = UsageEvent(
+            id="usage-legacy-1",
+            provider_name="gemini",
+            model_slug="gemini-tts",
+            tier="paid",
+            characters=40,
+            cost_usd=0.0,  # what the old coercion wrote
+        )
+        session.add(event)
+        session.add(
+            UsageEvent(
+                id="usage-free-1",
+                provider_name="piper",
+                tier="free-local",
+                characters=10,
+                cost_usd=0.0,  # a real, known zero
+            )
+        )
+        session.commit()
+
+    result = repo.repair_unpriced_costs()
+    assert result["usage_events"] == 1
+    with repo.db.session() as session:
+        paid = session.get(UsageEvent, "usage-legacy-1")
+        local = session.get(UsageEvent, "usage-free-1")
+        assert paid is not None and paid.cost_usd is None
+        assert local is not None and local.cost_usd == 0.0
+    assert repo.usage_summary()["totals"]["unpriced_calls"] == 1
+    assert repo.repair_unpriced_costs()["usage_events"] == 0  # idempotent

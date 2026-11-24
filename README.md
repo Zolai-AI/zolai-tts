@@ -147,7 +147,63 @@ uv run --extra ui zolai-tts-ui           # foreground, localhost:7860 by default
 # Frontend dev server (optional; proxies /api to the FastAPI server)
 bun run --cwd web dev                    # http://127.0.0.1:5174
 # …or let the CLI manage it: uv run zolai-tts web start|stop|status|logs|build
+
+# Optional extras for the studio's own layers
+uv sync --extra storage                  # boto3, for Cloudflare R2 object storage
+uv sync --extra postgres                 # psycopg, for a PostgreSQL studio database
 ```
+
+### Studio data layer
+
+Runs, recordings, contributions, reviews, settings and usage events are stored in
+**SQLModel** tables (SQLAlchemy 2 + Pydantic), not JSON files.
+
+```bash
+uv run zolai-tts db status                # dialect, file/URL, row counts
+uv run zolai-tts db reclassify-tiers      # re-derive free/paid tiers from live slugs + pricing
+uv run zolai-tts db storage               # local + R2 backend info (masked)
+uv run zolai-tts db storage-copy          # copy existing local audio into R2
+uv run zolai-tts db migrate               # import pre-SQLite JSON state, once
+```
+
+- Default database: SQLite at `~/.local/share/zolai-tts/studio.db` (WAL, foreign
+  keys on). Point at PostgreSQL with `ZOLAI_TTS_DB_URL=postgresql://…` plus the
+  `postgres` extra — no code change, and no password is ever echoed in status output.
+- Migrations are additive: new model fields become `ALTER TABLE ADD COLUMN` on the
+  next start. Nothing is dropped or rewritten, so a studio database is safe to keep.
+- `Run` and `UsageEvent` keep provider/model as text rather than a foreign key, so
+  cost history survives a provider or model disappearing from a live catalog.
+
+### Object storage (local disk and Cloudflare R2)
+
+Audio is written to local storage by default. Set the R2 credentials in the
+environment and pick the backend in **Settings → Storage** (or
+`POST /api/settings`) to route new objects to R2 through the S3 API:
+
+```bash
+export ZOLAI_TTS_R2_ACCOUNT_ID=…      # account id or full endpoint
+export ZOLAI_TTS_R2_BUCKET=…
+export ZOLAI_TTS_R2_ACCESS_KEY_ID=…
+export ZOLAI_TTS_R2_SECRET_ACCESS_KEY=…
+export ZOLAI_TTS_STORAGE_BACKEND=auto  # local | r2 | auto
+```
+
+When R2 is active each object is still mirrored locally, so playback keeps working
+offline; the API resolves a read from the local copy or a presigned R2 URL.
+Selecting R2 without complete credentials is refused with an explicit error rather
+than silently falling back.
+
+### Session keys, tiers and budgets
+
+- **Settings → API keys** holds provider keys in memory for the running process.
+  Names are allowlisted, values are never returned, logged, stored, or sent to the
+  browser; the API reports presence, source and a masked hint only.
+- **Settings → Tiers** sets a free/paid preference per provider. The catalog then
+  lists only matching models unless a request overrides it explicitly.
+- **Cost** shows spend by provider, model and tier plus daily/monthly budgets.
+  Estimates come only from published catalog pricing or a curated table with a
+  source and as-of date — an unknown price stays unknown, and a paid call that
+  cannot be priced is blocked in free-only mode instead of guessed.
 
 - The UI is a local research surface, not a hosted production service. `--share`
   binds `0.0.0.0` explicitly; the default is localhost only.
@@ -155,12 +211,14 @@ bun run --cwd web dev                    # http://127.0.0.1:5174
   and imports do not require them. Gradio is no longer used.
 - The React frontend uses Vite, Tailwind CSS v4 and shadcn/ui components. Provider,
   model, voice and format selectors are populated from the live catalog endpoints.
-- Catalog fetches read keys from env at request time (header only); key **values**
-  are never returned, logged, or stored. The UI shows presence and env var name only.
+- Catalog fetches resolve keys at request time (header only), and the catalog cache
+  is keyed on the credential used, so a key you just entered is the one that is sent.
 - **Dry run** builds a redacted request plan with no key/network. Real synthesis
-  requires a voice and, for hosted providers, an env API key.
-- Mic/upload files are saved under local storage with a metadata sidecar; this UI
-  never transmits them. Do not send community data without informed consent.
+  requires a voice and, for hosted providers, an API key.
+- Voice contributions are recorded in the browser or uploaded, and are rejected
+  without an explicit consent tick; consent, license and speaker alias are stored
+  with the audio. **Sound check** reviews are stored against the run, so the same
+  clip can be re-checked after a model or voice change.
 - Piper needs a local ONNX voice; `piper-tts` is unavailable on Python >=3.13.
   Gemini/OpenRouter remain experimental for Tedim/Zolai/Zomi.
 

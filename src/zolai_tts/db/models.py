@@ -214,7 +214,9 @@ class UsageEvent(SQLModel, table=True):
     tier: str = "unknown"
     characters: int = 0
     audio_seconds: float = 0.0
-    cost_usd: float = 0.0
+    # Nullable on purpose: an unpriced call is *unknown*, not free. Coercing it
+    # to 0.0 would report paid traffic with no published price as zero spend.
+    cost_usd: float | None = None
     run_id: str | None = None
 
 
