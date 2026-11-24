@@ -123,12 +123,28 @@ def _doctor_report() -> dict[str, Any]:
     return report
 
 
-def cmd_db(args: argparse.Namespace) -> int:
-    """Studio data-layer maintenance. Secrets are never printed."""
+def _open_repository() -> Any | None:
+    """Open the studio database, reporting failure without a driver traceback.
+
+    A connection error is re-raised by the driver with the connection details in
+    its own message. ``Database`` masks the URL it prints, but the chained cause
+    still reaches stderr, so the CLI stops at the masked message.
+    """
     from .db import Repository, get_database
 
+    try:
+        return Repository(get_database())
+    except (RuntimeError, OSError) as exc:
+        _print(f"database unavailable: {exc}")
+        return None
+
+
+def cmd_db(args: argparse.Namespace) -> int:
+    """Studio data-layer maintenance. Secrets are never printed."""
     action = getattr(args, "db_action", "status")
-    repo = Repository(get_database())
+    repo = _open_repository()
+    if repo is None:
+        return 1
 
     if action == "status":
         info = repo.db.info()

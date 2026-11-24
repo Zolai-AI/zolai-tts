@@ -624,3 +624,18 @@ def test_repair_unpriced_costs_clears_legacy_zeros(repo: Repository) -> None:
         assert local is not None and local.cost_usd == 0.0
     assert repo.usage_summary()["totals"]["unpriced_calls"] == 1
     assert repo.repair_unpriced_costs()["usage_events"] == 0  # idempotent
+
+
+def test_cli_db_status_masks_connection_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unreachable database must not print a driver traceback or its URL."""
+    from zolai_tts import cli
+
+    monkeypatch.setenv("ZOLAI_TTS_DB_URL", "postgresql://admin:hunter2@db.invalid:5432/zolai")
+    code = cli.main(["db", "status"])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "database unavailable" in out
+    assert "hunter2" not in out
+    assert "Traceback" not in out
