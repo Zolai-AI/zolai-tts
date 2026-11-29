@@ -7,6 +7,8 @@ import type {
   CoreSentencesResponse,
   CoreStatus,
   CoreSyncResponse,
+  CoreTtsSynthesizeRequest,
+  CoreTtsSynthesizeResponse,
   CoreVoicesResponse,
   HealthResponse,
   Catalog,
@@ -170,18 +172,33 @@ export const api = {
   coreSync: () =>
     request<CoreSyncResponse>('/api/core/sync', { method: 'POST' }),
   coreLexiconSearch: (q?: string, cursor?: string) =>
-    request<CoreLexiconSearchResponse>('/api/core/lexicon/search', {
-      method: 'GET',
-      params: { q, cursor },
-    }),
+    request<CoreLexiconSearchResponse>(
+      '/api/core/lexicon/search?q=' +
+        encodeURIComponent((q || '').trim()) +
+        (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
+      { method: 'GET' },
+    ),
   coreLexiconWord: (word: string) =>
-    request<CoreLexiconWordResponse>('/api/core/lexicon/word/' + word, {
+    request<CoreLexiconWordResponse>('/api/core/lexicon/word/' + encodeURIComponent(word), {
       method: 'GET',
     }),
-  coreSentences: (q?: string, limit?: number, offset?: number, language?: string) =>
-    request<CoreSentencesResponse>('/api/core/sentences', {
-      method: 'GET',
-      params: { q: q || undefined, limit: limit || undefined, offset: offset || undefined, language: language || undefined },
+  coreSentences: (q?: string, limit?: number, offset?: number, language?: string) => {
+    const params = new URLSearchParams()
+    if (q) params.set('q', q)
+    if (limit != null) params.set('limit', String(limit))
+    if (offset != null) params.set('offset', String(offset))
+    if (language) params.set('language', language)
+    const qs = params.toString()
+    return request<CoreSentencesResponse>('/api/core/sentences' + (qs ? '?' + qs : ''), { method: 'GET' })
+  },
+  // zolai-core TTS (public /api/v1/tts/* surface, proxied via /api/core/tts/*)
+  coreTtsHealth: () =>
+    request<{ status: string; engine: string; available_voices: number; gpu_available: boolean; supported_languages: string[]; supported_formats: string[] }>('/api/core/tts/health'),
+  coreTtsVoices: () => request<CoreVoicesResponse>('/api/core/tts/voices'),
+  coreTtsSynthesize: (payload: CoreTtsSynthesizeRequest) =>
+    request<CoreTtsSynthesizeResponse>('/api/core/tts/synthesize', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   registerVoice: (payload: {
     voice_key: string
@@ -231,6 +248,9 @@ export const queryKeys = {
   coreLexiconSearch: (q?: string, cursor?: string) => ['core-lexicon-search', q, cursor] as const,
   coreLexiconWord: (word: string) => ['core-lexicon-word', word] as const,
   coreSentences: (q?: string, limit?: number, offset?: number, language?: string) => ['core-sentences', q, limit, offset, language] as const,
+  coreTtsHealth: ['core-tts-health'] as const,
+  coreTtsVoices: ['core-tts-voices'] as const,
+  coreTtsSynthesize: ['core-tts-synthesize'] as const,
 }
 
 

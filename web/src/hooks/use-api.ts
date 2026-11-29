@@ -341,6 +341,32 @@ export function useCoreSyncMutation(handlers?: {
   })
 }
 
+/** ------------------------------------------------------------------ core TTS */
+
+/** TTS service health from zolai-core (public). */
+export function useCoreTtsHealthQuery() {
+  return useQuery({ queryKey: queryKeys.coreTtsHealth, queryFn: api.coreTtsHealth })
+}
+
+/** Voices in the core TTS registry (public). */
+export function useCoreTtsVoicesQuery() {
+  return useQuery({ queryKey: queryKeys.coreTtsVoices, queryFn: api.coreTtsVoices })
+}
+
+/** Synthesize text to speech via zolai-core (public). */
+export function useCoreTtsSynthesizeMutation(handlers?: {
+  onSuccess?: (response: import('@/lib/types').CoreTtsSynthesizeResponse) => void | Promise<void>
+  onError?: (error: Error) => void
+}) {
+  return useMutation({
+    mutationFn: (payload: import('@/lib/types').CoreTtsSynthesizeRequest) => api.coreTtsSynthesize(payload),
+    onSuccess: async (response) => {
+      await handlers?.onSuccess?.(response)
+    },
+    onError: (error: Error) => handlers?.onError?.(error),
+  })
+}
+
 /* ---------------- Playground (ephemeral preview) ---------------- */
 
 /** Style presets + capabilities for one provider (or all when omitted). */

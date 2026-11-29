@@ -420,6 +420,23 @@ export interface CoreVoicesResponse {
   voices: CoreVoice[]
 }
 
+export interface CoreTtsSynthesizeRequest {
+  text: string
+  voice?: string
+  language?: string
+  speed?: number
+  format?: string
+}
+
+export interface CoreTtsSynthesizeResponse {
+  success: boolean
+  audio_url?: string
+  duration_seconds?: number
+  voice: string
+  language: string
+  error?: string
+}
+
 export interface CoreGeneration {
   id: number
   voice_id: number
