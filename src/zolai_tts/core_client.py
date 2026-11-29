@@ -69,7 +69,8 @@ class CoreClient:
         self.base_url = base
 
     def __repr__(self) -> str:  # never print a key
-        return f"CoreClient(base_url={self.base_url!r}, api_key={'set' if self._resolve_key() else 'unset'})"
+        state = "set" if self._resolve_key() else "unset"
+        return f"CoreClient(base_url={self.base_url!r}, api_key={state})"
 
     # ------------------------------------------------------------------ plumbing
 
@@ -103,9 +104,8 @@ class CoreClient:
                 ) from exc
             raise CoreError(f"core returned {exc.code} for {path}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise CoreError(
-                f"core unreachable at {self.base_url}: {exc.reason if hasattr(exc, 'reason') else exc}"
-            ) from exc
+            reason = exc.reason if hasattr(exc, "reason") else exc
+            raise CoreError(f"core unreachable at {self.base_url}: {reason}") from exc
         except json.JSONDecodeError as exc:
             raise CoreError(f"core returned non-JSON for {path}") from exc
 

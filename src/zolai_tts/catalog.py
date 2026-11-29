@@ -678,12 +678,14 @@ def fetch_mms_catalog(*, env: Any = None) -> ProviderCatalog:
         installed = False
     catalog.details = {
         "installed": installed,
-        "install": "uv sync --extra mms",
+        "install": "zolai-tts setup mms",
         "default_model": "facebook/mms-tts-ctd",
         "language": "ctd (Tedim/Chin Tedim)",
     }
     if not installed:
-        catalog.error = "MMS runtime not installed; showing curated models (uv sync --extra mms)"
+        catalog.error = (
+            "MMS runtime not installed; showing curated models. Run: zolai-tts setup mms"
+        )
     return catalog
 
 

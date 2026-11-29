@@ -47,6 +47,8 @@ def test_invalid_url_is_rejected() -> None:
 
 
 def test_database_info_masks_credentials() -> None:
+    # Database() builds the engine eagerly, which imports the psycopg DBAPI.
+    pytest.importorskip("psycopg", reason="postgres extra not installed in this env")
     info = Database("postgresql://alice:sup3rs3cret@example.com:5432/zolai", create=False).info()
     assert info["dialect"] == "postgresql"
     assert "sup3rs3cret" not in info["url"] and "alice" not in info["url"]

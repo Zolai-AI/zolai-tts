@@ -27,13 +27,17 @@ def test_load_claims_groups_by_word(tmp_path):
     conn = sqlite3.connect(db)
     conn.row_factory = sqlite3.Row
     conn.execute(
-        "CREATE TABLE knowledge_claims (subject TEXT, predicate TEXT, status TEXT, confidence REAL, notes TEXT, claim_type TEXT)"
+        "CREATE TABLE knowledge_claims (subject TEXT, predicate TEXT, status TEXT, "
+        "confidence REAL, notes TEXT, claim_type TEXT)"
     )
     conn.execute(
-        "INSERT INTO knowledge_claims VALUES ('word:inn','gloss:house','CANDIDATE',0.9,'parallel-gloss: x','lexicon')"
+        "INSERT INTO knowledge_claims VALUES "
+        "('word:inn','gloss:house','CANDIDATE',0.9,'parallel-gloss: x','lexicon')"
     )
     conn.execute(
-        "INSERT INTO knowledge_claims VALUES ('word:inn','gloss:home','CANDIDATE',0.5,'parallel-gloss: y; CONTESTS dictionary','lexicon')"
+        "INSERT INTO knowledge_claims VALUES "
+        "('word:inn','gloss:home','CANDIDATE',0.5,"
+        "'parallel-gloss: y; CONTESTS dictionary','lexicon')"
     )
     conn.execute(
         "INSERT INTO knowledge_claims VALUES ('word:foo','type:bar','CANDIDATE',0.9,'','other')"

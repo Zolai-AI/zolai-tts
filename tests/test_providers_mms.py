@@ -98,6 +98,9 @@ def _install_fake_runtime(monkeypatch: pytest.MonkeyPatch, samples: int = 8000) 
         "_require_mms_runtime",
         lambda: (_FakeTorch, (lambda *a, **k: None, lambda *a, **k: None)),
     )
+    # The fake torch counts as an available in-process runtime, so synthesize()
+    # must not divert to the dedicated-venv subprocess path.
+    monkeypatch.setattr(mms_mod, "_mms_available_in_current_python", lambda: True)
     provider_state = {}
 
     def _fake_get_model(self, model_id):
@@ -110,7 +113,7 @@ def _install_fake_runtime(monkeypatch: pytest.MonkeyPatch, samples: int = 8000) 
 def test_synthesize_returns_contract_shaped_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    numpy = pytest.importorskip("numpy")  # _write_wav needs numpy
+    pytest.importorskip("numpy")  # the fake runtime's _write_wav needs numpy
     _install_fake_runtime(monkeypatch)
     provider = MMSProvider()
     out = tmp_path / "mms.wav"

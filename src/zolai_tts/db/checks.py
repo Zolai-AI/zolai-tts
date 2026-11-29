@@ -131,7 +131,8 @@ def assert_core_data_compat(
         elif require_registry is False:
             warnings.append(
                 "TTS registry tables not present in this store — voice resolution "
-                "falls back to the core API only (set ZOLAI_DB_PATH to a migrated store for offline)."
+                "falls back to the core API only (set ZOLAI_DB_PATH to a migrated "
+                "store for offline)."
             )
 
         return {

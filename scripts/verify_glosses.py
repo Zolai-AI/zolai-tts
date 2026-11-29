@@ -90,9 +90,9 @@ def main() -> int:
         words.extend(extract_words(t))
     if args.words_file and args.words_file.is_file():
         words.extend(
-            l.strip().lower()
-            for l in args.words_file.read_text().splitlines()
-            if l.strip() and not l.startswith("#")
+            line.strip().lower()
+            for line in args.words_file.read_text().splitlines()
+            if line.strip() and not line.startswith("#")
         )
     # dedupe, preserve order
     seen = set()
@@ -144,7 +144,10 @@ def main() -> int:
             )
             if is_homograph or close:
                 status = "warn"
-                reason = f"contested/homograph: corpus '{gloss}' vs dict '{dict_gloss}' (evidenced, needs sense review)"
+                reason = (
+                    f"contested/homograph: corpus '{gloss}' vs dict '{dict_gloss}' "
+                    "(evidenced, needs sense review)"
+                )
             else:
                 status = "error"
                 reason = f"contested: corpus supports '{gloss}' but dictionary says '{dict_gloss}'"
@@ -162,7 +165,10 @@ def main() -> int:
             and best["lift"] >= 80
         ):
             status = "warn"
-            reason = f"corpus leans '{best['english']}' (cov {best['coverage']:.2f}) vs dict '{dict_gloss}'"
+            reason = (
+                f"corpus leans '{best['english']}' (cov {best['coverage']:.2f}) "
+                f"vs dict '{dict_gloss}'"
+            )
         else:
             reason = f"corpus support={r.get('support', 0)}" + (
                 f" top={best['english']}" if best else ""

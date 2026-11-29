@@ -27,7 +27,7 @@ Open-source research and development of Text-to-Speech (TTS) technology for **Te
 |------|---------------------------|------|
 | TTS training | [Piper](https://github.com/rhasspy/piper) (VITS-based) | Lightweight, deployable ONNX voices; real Tedim/Zolai voice path |
 | TTS experimentation | Coqui TTS / VITS | Research experiments in a **separate environment** (pins `pandas<2.0`) |
-| Low-resource bootstrapping | [Meta MMS-TTS](https://huggingface.co/facebook/mms-tts) | Documented research path; no adapter in this slice |
+| Low-resource bootstrapping | [Meta MMS-TTS](https://huggingface.co/facebook/mms-tts) | Local `transformers`+`torch` VITS adapter (`providers/mms.py`), default `facebook/mms-tts-ctd` (Tedim); env via `zolai-tts setup mms` |
 | Optional hosted demos | Gemini TTS (`gemini-3.8-flash-tts`) / OpenRouter TTS (OpenAI-compatible) | Zolai/Zomi demo requests only; **experimental**, no native support |
 | Audio processing | librosa, soundfile, pydub | Resampling, trimming, feature extraction |
 | Text normalization | num2words + custom Tedim rules | Numbers, abbreviations, punctuation, orthography normalization |
@@ -73,6 +73,7 @@ uv run zolai-tts setup env      # .env from .env.example
 uv run zolai-tts setup python   # uv sync --extra dev --extra serve
 uv run zolai-tts setup web      # bun install + bun run build
 uv run zolai-tts setup piper    # Python 3.12 venv + piper-tts (local ONNX)
+uv run zolai-tts setup mms      # Python 3.12 venv + torch/transformers (~1 GB, opt-in)
 uv run zolai-tts setup db       # init + migrate + compatibility check
 
 uv run zolai-tts --help
@@ -276,6 +277,14 @@ than silently falling back.
   with Python 3.12 and installs `piper-tts`). Put `.onnx`/`.onnx.json` voices in
   `voices/piper/` or pass an absolute `--voice` path.
   Gemini/OpenRouter remain experimental for Tedim/Zolai/Zomi.
+- **MMS** (Meta Massively Multilingual Speech) runs locally through
+  `transformers` + `torch`. That stack is heavy and lives in its own
+  environment: `zolai-tts setup mms` creates `.venv-mms312` (Python 3.12) and
+  installs the CPU-only torch build — set `ZOLAI_TTS_MMS_CUDA=1` for a GPU
+  build. The provider synthesizes through that interpreter by subprocess, so
+  the studio venv stays lean. Default model `facebook/mms-tts-ctd` (Tedim);
+  weights download to the Hugging Face cache on first use.
+  `zolai-tts doctor` reports readiness.
 
 ## Optional Hosted Providers / AI SDK Layer
 

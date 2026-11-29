@@ -261,9 +261,9 @@ def main() -> int:
         print(f"no word list at {args.words}", file=sys.stderr)
         return 2
     words = [
-        l.strip().lower()
-        for l in args.words.read_text().splitlines()
-        if l.strip() and not l.startswith("#")
+        line.strip().lower()
+        for line in args.words.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
     ]
 
     ro = open_db()

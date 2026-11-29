@@ -344,7 +344,8 @@ def build_storage(preferred: str | None = None, store_root: Path | None = None) 
     if choice in {"r2", "s3"} and not backend.configured:
         env_hint = "ZOLAI_TTS_R2_*" if choice == "r2" else "ZOLAI_TTS_S3_* / AWS_*"
         raise RuntimeError(
-            f"{choice.upper()} selected but not configured: set bucket, access key, secret key ({env_hint})."
+            f"{choice.upper()} selected but not configured: "
+            f"set bucket, access key, secret key ({env_hint})."
         )
     return StorageHub(
         local=LocalStorage(store_root or objects_dir()),

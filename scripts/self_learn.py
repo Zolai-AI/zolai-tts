@@ -227,7 +227,8 @@ def mine_parallel(conn, corpus, dict_map, min_support=5, dry_run=False):
     freq = [
         r[0]
         for r in conn.execute(
-            "SELECT LOWER(zolai_word) w FROM word_alignments GROUP BY w HAVING count(*)>=? ORDER BY count(*) DESC",
+            "SELECT LOWER(zolai_word) w FROM word_alignments "
+            "GROUP BY w HAVING count(*)>=? ORDER BY count(*) DESC",
             (min_support,),
         ).fetchall()
     ]
@@ -282,7 +283,9 @@ def mine_parallel(conn, corpus, dict_map, min_support=5, dry_run=False):
         provh = prov(fk, payload)
         try:
             eid = conn.execute(
-                """INSERT INTO foundation_evidence (fact_type,fact_key,tier,source,confidence,provenance_hash,payload,created_at,method,extractor,observed_text)
+                """INSERT INTO foundation_evidence
+                (fact_type,fact_key,tier,source,confidence,provenance_hash,
+                 payload,created_at,method,extractor,observed_text)
                 VALUES ('word',?,3,?,?,?,?,?,?, 'learn_from_parallel.py', ?) RETURNING id""",
                 (fk, SOURCE, conf, provh, payload, ts, METHOD, f"{w} → {gloss}"),
             ).fetchone()[0]
@@ -290,12 +293,16 @@ def mine_parallel(conn, corpus, dict_map, min_support=5, dry_run=False):
             existing.add(fk)
             skipped += 1
             continue
-        note = f"parallel-gloss: {sup} sentences, coverage {cov:.2f}, lift {lift:.0f}; refs {', '.join(r['refs'][:3])}"
+        note = (
+            f"parallel-gloss: {sup} sentences, coverage {cov:.2f}, lift {lift:.0f}; "
+            f"refs {', '.join(r['refs'][:3])}"
+        )
         if contested:
             note += f"; CONTESTS dictionary {w!r}={dg!r} [{ds}] — needs linguist review"
         subj, pred = f"word:{w}", f"gloss:{gloss}"
         ex2 = conn.execute(
-            "SELECT id FROM knowledge_claims WHERE claim_type='lexicon' AND subject=? AND predicate=? AND COALESCE(object,'')=?",
+            "SELECT id FROM knowledge_claims WHERE claim_type='lexicon' "
+            "AND subject=? AND predicate=? AND COALESCE(object,'')=?",
             (subj, pred, gloss),
         ).fetchone()
         if ex2:
@@ -306,12 +313,15 @@ def mine_parallel(conn, corpus, dict_map, min_support=5, dry_run=False):
             )
         else:
             cid = conn.execute(
-                """INSERT INTO knowledge_claims (claim_type,subject,predicate,object,confidence,status,evidence_ids,source_ids,notes,version,created_at,updated_at)
+                """INSERT INTO knowledge_claims
+                (claim_type,subject,predicate,object,confidence,status,
+                 evidence_ids,source_ids,notes,version,created_at,updated_at)
                 VALUES ('lexicon',?,?,?,?,'CANDIDATE',?,'[]',?,1,?,?) RETURNING id""",
                 (subj, pred, gloss, conf, json.dumps([eid]), note, ts, ts),
             ).fetchone()[0]
         conn.execute(
-            "INSERT OR IGNORE INTO claim_evidence (claim_id,evidence_id,role,created_at) VALUES (?,?, 'supports', ?)",
+            "INSERT OR IGNORE INTO claim_evidence "
+            "(claim_id,evidence_id,role,created_at) VALUES (?,?, 'supports', ?)",
             (cid, eid, ts),
         )
         existing.add(fk)
@@ -354,7 +364,8 @@ def main():
             "SELECT count(*) FROM knowledge_claims WHERE notes LIKE 'parallel-gloss:%'"
         ).fetchone()[0]
         contested = conn.execute(
-            "SELECT count(*) FROM knowledge_claims WHERE notes LIKE 'parallel-gloss:%' AND notes LIKE '%CONTESTS%'"
+            "SELECT count(*) FROM knowledge_claims "
+            "WHERE notes LIKE 'parallel-gloss:%' AND notes LIKE '%CONTESTS%'"
         ).fetchone()[0]
         conn.close()
 

@@ -149,6 +149,101 @@ def piper_python_version(python: Path | None = None) -> str | None:
     return version or None
 
 
+# MMS (torch + transformers) runs in a dedicated venv. torch wheels and the
+# transformers/datasets stack are heavy and drift from the studio's own deps, so
+# the model runtime is isolated the same way Piper is, and invoked by subprocess.
+def _python_version(python: Path, timeout: int = 30) -> str | None:
+    """Return 'major.minor.patch' from a Python executable, or None."""
+    try:
+        result = subprocess.run(
+            [str(python), "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except Exception:  # noqa: BLE001 - probes never raise
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def _import_check(python: Path, statement: str, timeout: int = 30) -> bool:
+    """True when `statement` runs without error under the given interpreter."""
+    try:
+        result = subprocess.run(
+            [str(python), "-c", statement],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except Exception:  # noqa: BLE001 - probes never raise
+        return False
+    return result.returncode == 0
+
+
+MMS_VENV_DIR = repo_root() / ".venv-mms312"
+MMS_REQUIRED_MINOR = (3, 12)
+
+
+def mms_venv_dir() -> Path:
+    configured = os.getenv("ZOLAI_TTS_MMS_VENV")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return MMS_VENV_DIR
+
+
+def mms_python() -> Path | None:
+    """Return the MMS venv Python executable, or None if missing."""
+    configured = os.getenv("ZOLAI_TTS_MMS_PYTHON")
+    if configured:
+        path = Path(configured).expanduser()
+        return path if path.exists() else None
+    venv = mms_venv_dir()
+    for candidate in (venv / "bin" / "python", venv / "Scripts" / "python.exe"):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def mms_python_version(python: Path | None = None) -> str | None:
+    """Return 'major.minor.patch' for the MMS Python, or None."""
+    python = python or mms_python()
+    if python is None or not python.exists():
+        return None
+    return _python_version(python)
+
+
+def mms_packages_installed(python: Path | None = None) -> bool:
+    """True when torch + transformers import cleanly in the MMS venv."""
+    python = python or mms_python()
+    if python is None or not python.exists():
+        return False
+    return _import_check(python, "import torch, transformers, numpy; print('mms-ok')", timeout=120)
+
+
+def mms_torch_version(python: Path | None = None) -> str | None:
+    """Return the torch version in the MMS venv, or None."""
+    python = python or mms_python()
+    if python is None or not python.exists():
+        return None
+    try:
+        result = subprocess.run(
+            [str(python), "-c", "import torch; print(torch.__version__)"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
 @dataclass
 class UIState:
     pid: int

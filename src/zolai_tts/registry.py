@@ -294,13 +294,15 @@ def publish_manifest(
     manifest: dict[str, Any],
     *,
     source_ref: str | None = None,
+    provider_voice_id: str | None = None,
 ) -> dict[str, Any]:
     """Register the manifest's voice, then log its generations.
 
     The manifest (``zolai_tts.data.provenance``) is the tracked source of truth;
     ``owner``/``license``/``consent_ref`` stay there — the registry only mirrors
     what core's read side exposes (``legal_status`` included, so the publish gate
-    keeps working).
+    keeps working). ``provider_voice_id`` comes from the resolved Voice (the
+    manifest itself only carries the registry key).
     """
     voice_key = str(manifest.get("voice_key") or "").strip()
     provider = str(manifest.get("provider") or "").strip()
@@ -309,9 +311,8 @@ def publish_manifest(
     items = manifest.get("items") or []
     if not (voice_key and provider and model and batch_id):
         raise RegistryError("manifest is missing voice_key/provider/model/batch_id")
-    # Manifest stores provider_voice_id under "voice" details or top-level.
     provider_voice_id = str(
-        manifest.get("provider_voice_id") or manifest.get("voice") or voice_key
+        provider_voice_id or manifest.get("provider_voice_id") or voice_key
     ).strip()
     legal_status = str(manifest.get("legal_status") or "unverified").strip()
     voice_row = register_voice(
@@ -332,7 +333,7 @@ def publish_manifest(
         if manifest.get("input") or manifest.get("seed") is not None
         else None,
     )
-    manifest_path = manifest.get("manifest_path")
+    manifest_path = manifest.get("manifest_path") or manifest.get("manifest")
     write = log_generation(
         db_path,
         voice_key=voice_key,
@@ -347,7 +348,7 @@ def publish_manifest(
             for item in items
             if isinstance(item, dict)
         ],
-        source_ref=source_ref or str(manifest.get("input") or ""),
+        source_ref=source_ref or str(manifest.get("input_path") or manifest.get("input") or ""),
         api_version=str(manifest.get("api_version") or "") or None,
         style=None,
         manifest_path=manifest_path or None,

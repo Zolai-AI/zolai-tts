@@ -148,6 +148,28 @@ def _doctor_report() -> dict[str, Any]:
         "current_python_supported": sys.version_info[:2] < (3, 13),
         "ready": bool(piper_py and piper_tts_ok),
     }
+
+    # MMS needs torch + transformers. They live in their own venv (.venv-mms312)
+    # so the ~1 GB stack never lands in the studio venv; setup mms builds it.
+    mms_py = runtime.mms_python()
+    mms_torch = runtime.mms_torch_version(mms_py) if mms_py else None
+    in_process = False
+    try:
+        import torch  # noqa: F401
+        import transformers  # noqa: F401
+
+        in_process = True
+    except Exception:  # noqa: BLE001 - availability probe
+        in_process = False
+    mms_ok = in_process or runtime.mms_packages_installed(mms_py)
+    report["mms"] = {
+        "venv_dir": str(runtime.mms_venv_dir()),
+        "venv_python": str(mms_py) if mms_py else None,
+        "venv_python_version": runtime.mms_python_version(mms_py),
+        "torch_version": mms_torch,
+        "in_current_python": in_process,
+        "ready": bool(mms_ok),
+    }
     return report
 
 
@@ -311,11 +333,23 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     _print(f"  system python3.12: {piper.get('system_python312') or 'missing'}")
     _print(f"  venv: {piper.get('venv_dir')}")
     _print(
-        f"  venv python: {piper.get('venv_python') or 'missing'} ({piper.get('venv_python_version') or 'n/a'})"
+        f"  venv python: {piper.get('venv_python') or 'missing'} "
+        f"({piper.get('venv_python_version') or 'n/a'})"
     )
     _print(f"  piper-tts installed: {'yes' if piper.get('piper_tts_installed') else 'no'}")
     if not piper.get("ready"):
         _print("  setup: zolai-tts setup piper  (or ./menu.sh -> Setup)")
+    mms = report.get("mms", {})
+    _print(f"MMS (local VITS, torch): {'ready' if mms.get('ready') else 'not ready'}")
+    _print(f"  venv: {mms.get('venv_dir')}")
+    _print(
+        f"  venv python: {mms.get('venv_python') or 'missing'} "
+        f"({mms.get('venv_python_version') or 'n/a'})"
+    )
+    _print(f"  torch: {mms.get('torch_version') or 'not installed'}")
+    _print(f"  in studio python: {'yes' if mms.get('in_current_python') else 'no'}")
+    if not mms.get("ready"):
+        _print("  setup: zolai-tts setup mms  (downloads ~1 GB, CPU-only torch)")
     _print("Tip: use `uv run --extra dev ...` for lint/test/typecheck commands.")
     return 0
 
@@ -456,10 +490,7 @@ def _find_python312() -> str | None:
             candidates.append(found)
     for candidate in candidates:
         path = Path(candidate)
-        if path.exists() and path.is_file():
-            resolved = str(path)
-        else:
-            resolved = shutil.which(candidate) or ""
+        resolved = str(path) if path.exists() and path.is_file() else shutil.which(candidate) or ""
         if not resolved:
             continue
         try:
@@ -538,6 +569,93 @@ def _setup_piper(args: argparse.Namespace) -> int:
     return 0
 
 
+MMS_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+MMS_PACKAGES = ("transformers", "accelerate", "sentencepiece")
+
+
+def _ensure_venv(venv_dir: Path, py312: str, label: str, force: bool) -> int:
+    """Create (or reuse) a venv. Returns 0 to continue, non-zero to abort."""
+    if venv_dir.exists() and not force:
+        _print(f"{label} venv exists: {venv_dir}")
+        return 0
+    if venv_dir.exists() and force:
+        _print(f"Removing existing {label} venv: {venv_dir}")
+        shutil.rmtree(venv_dir)
+    _print(f"Creating {label} venv with {py312}: {venv_dir}")
+    return subprocess.run([py312, "-m", "venv", str(venv_dir)], check=False).returncode
+
+
+def _setup_mms(args: argparse.Namespace) -> int:
+    """Create the dedicated MMS venv and install torch + transformers (CPU)."""
+    venv_dir = runtime.mms_venv_dir()
+    requested = getattr(args, "python", None) or os.getenv("ZOLAI_TTS_MMS_BOOTSTRAP_PYTHON")
+    bootstrap = requested or _find_python312()
+    if not bootstrap:
+        _print("Python 3.12 not found; the MMS stack is built against it.", err=True)
+        _print("Install Python 3.12, then rerun: zolai-tts setup mms", err=True)
+        _print(
+            "Or point at any 3.10-3.13 interpreter: zolai-tts setup mms --python <path>",
+            err=True,
+        )
+        return 2
+
+    force = bool(getattr(args, "force", False))
+    rc = _ensure_venv(venv_dir, bootstrap, "MMS", force)
+    if rc != 0:
+        _print("Failed to create MMS venv.", err=True)
+        return rc
+
+    py = runtime.mms_python()
+    if not py:
+        _print(f"MMS venv python not found in {venv_dir}", err=True)
+        return 2
+
+    _print(f"Upgrading pip in {venv_dir}...")
+    subprocess.run([str(py), "-m", "pip", "install", "--upgrade", "pip"], check=False)
+
+    # torch is ~200 MB (CPU) vs several GB with CUDA bundles; CPU is the default
+    # here and ZOLAI_TTS_MMS_CUDA=1 opts into the accelerator build.
+    cuda = os.getenv("ZOLAI_TTS_MMS_CUDA", "").strip().lower() in ("1", "true", "yes")
+    torch_cmd = [str(py), "-m", "pip", "install"]
+    if cuda:
+        _print("Installing torch (default/CUDA-enabled build)...")
+        torch_cmd.append("torch")
+    else:
+        _print(f"Installing torch from the CPU-only index ({MMS_CPU_INDEX})...")
+        torch_cmd.extend(["--index-url", MMS_CPU_INDEX, "torch"])
+    if subprocess.run(torch_cmd, check=False).returncode != 0:
+        _print(
+            "Failed to install torch. Retry with ZOLAI_TTS_MMS_CUDA=1 for a GPU build.",
+            err=True,
+        )
+        return 1
+
+    _print(f"Installing MMS packages: {' '.join(MMS_PACKAGES)}")
+    install = subprocess.run([str(py), "-m", "pip", "install", *MMS_PACKAGES], check=False)
+    if install.returncode != 0:
+        _print("Failed to install the transformers stack.", err=True)
+        return 1
+
+    verify = "import torch, transformers; print(torch.__version__, transformers.__version__)"
+    check = subprocess.run(
+        [str(py), "-c", verify],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+    if check.returncode != 0:
+        _print("MMS install verification failed.", err=True)
+        if check.stderr:
+            _print(check.stderr.strip(), err=True)
+        return 2
+    versions = check.stdout.strip()
+    _print(f"MMS ready: {py} (torch/transformers {versions})")
+    _print("Models download to the Hugging Face cache on first synthesis.")
+    _print("Default model: facebook/mms-tts-ctd (Tedim/Zolai).")
+    return 0
+
+
 def _setup_env(args: argparse.Namespace) -> int:
     return cmd_env(
         argparse.Namespace(env_action="init", path=".env", force=getattr(args, "force", False))
@@ -564,7 +682,7 @@ def _setup_db(_args: argparse.Namespace) -> int:
     return 0
 
 
-_SETUP_TARGETS = ("all", "python", "web", "piper", "env", "db")
+_SETUP_TARGETS = ("all", "python", "web", "piper", "mms", "env", "db")
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
@@ -583,6 +701,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return _setup_web(args)
     if target == "piper":
         return _setup_piper(args)
+    if target == "mms":
+        return _setup_mms(args)
     if target == "db":
         return _setup_db(args)
 
@@ -594,6 +714,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
         ("piper", _setup_piper),
         ("db", _setup_db),
     ]
+    # `mms` is deliberately NOT in `all`: it pulls the ~1 GB torch/transformers
+    # stack. Opt in with `zolai-tts setup mms`.
+    if os.getenv("ZOLAI_TTS_SETUP_MMS", "").strip().lower() in ("1", "true", "yes"):
+        steps.insert(4, ("mms", _setup_mms))
     failures: list[str] = []
     for name, fn in steps:
         _print(f"\n=== setup: {name} ===")
@@ -878,6 +1002,171 @@ def _ui_ns(action: str, service: str = "api", **overrides: Any) -> argparse.Name
     return ns
 
 
+def cmd_core(args: argparse.Namespace) -> int:
+    """zolai-core integration: status / sync / voices / providers / register / publish / init."""
+    from .core_client import CoreAuthError, CoreClient, CoreError, sync_provider_overrides
+    from .registry import (
+        RegistryError,
+        default_registry_db,
+        ensure_tables,
+        publish_manifest,
+        register_voice,
+        registry_summary,
+    )
+
+    action = getattr(args, "core_action", "status")
+    client = CoreClient(base_url=getattr(args, "base_url", None) or None)
+
+    if action == "status":
+        try:
+            status = client.status()
+        except CoreError as exc:
+            _print(f"core error: {exc}", err=True)
+            return 2
+        _print(f"base url: {status['base_url']}")
+        _print(f"api key: {'set' if status['key_present'] else 'not set'}")
+        if status["reachable"]:
+            health = status.get("health") or {}
+            _print(f"core: reachable (version: {health.get('version', 'n/a')})")
+        else:
+            _print(f"core: unreachable ({status.get('health_error')})")
+        registry = status["registry"]
+        _print(
+            "tts registry (API): "
+            + (f"ok ({registry['count']} voices)" if registry["ok"] else f"error: {registry['error']}")
+        )
+        providers = status["providers"]
+        _print(
+            "ai providers: "
+            + (f"ok ({providers['count']} rows)" if providers["ok"] else f"error: {providers['error']}")
+        )
+        db_path = default_registry_db()
+        if db_path:
+            try:
+                summary = registry_summary(db_path)
+                _print(f"local registry store: {db_path}")
+                if summary.get("ok"):
+                    _print(
+                        f"  voices: {summary['voices']['total']} ({summary['voices']['verified']} verified) "
+                        f"| generations: {summary['generations']['total']} "
+                        f"({summary['generations']['batches']} batches)"
+                    )
+                else:
+                    _print(f"  {summary.get('error')}")
+            except (RegistryError, OSError) as exc:
+                _print(f"local registry store: {db_path} ({exc})", err=True)
+        else:
+            _print("local registry store: none (set ZOLAI_DB_PATH to a core-migrated SQLite file)")
+        return 0
+
+    if action == "sync":
+        try:
+            overrides = sync_provider_overrides(client)
+        except CoreError as exc:
+            _print(f"core error: {exc}", err=True)
+            return 2
+        _print(f"synced {len(overrides)} provider override(s) from {client.base_url}")
+        for name, entry in sorted(overrides.items()):
+            _print(f"  {name}: " + ", ".join(f"{k}={v}" for k, v in entry.items()))
+        return 0
+
+    if action == "voices":
+        try:
+            payload = client.list_voices()
+        except CoreAuthError as exc:
+            _print(f"auth: {exc}", err=True)
+            return 2
+        except CoreError as exc:
+            _print(f"core error: {exc}", err=True)
+            return 2
+        for voice in payload.get("voices") or []:
+            _print(
+                f"{voice.get('voice_key'):24s} {voice.get('provider'):12s} "
+                f"{voice.get('provider_voice_id'):24s} legal={voice.get('legal_status')} "
+                f"publishable={voice.get('publishable')}"
+            )
+        _print(f"({payload.get('count', 0)} voices)")
+        return 0
+
+    if action == "providers":
+        try:
+            payload = client.list_ai_providers()
+        except CoreError as exc:
+            _print(f"core error: {exc}", err=True)
+            return 2
+        for row in payload.get("items") or []:
+            _print(
+                f"{row.get('catalog_id'):16s} {row.get('name'):20s} "
+                f"{'active' if row.get('is_active') else 'idle':7s} "
+                f"tier={row.get('tier')} model={row.get('selected_model') or '-'} "
+                f"key={'set' if (row.get('secret') or {}).get('configured') else 'unset'}"
+            )
+        _print(f"({payload.get('count', 0)} providers)")
+        return 0
+
+    if action == "init":
+        db_path = args.db_path or default_registry_db()
+        if not db_path:
+            _print("No registry store resolved (set ZOLAI_DB_PATH or run the studio once).", err=True)
+            return 2
+        ensure_tables(db_path)
+        _print(f"Registry tables ready: {db_path}")
+        return 0
+
+    if action == "register":
+        db_path = default_registry_db()
+        if not db_path:
+            _print("No registry store resolved (set ZOLAI_DB_PATH).", err=True)
+            return 2
+        try:
+            row = register_voice(
+                db_path,
+                voice_key=args.voice_key,
+                provider=args.provider,
+                provider_voice_id=args.provider_voice_id,
+                style_default=args.style,
+                legal_status=args.legal_status,
+                legal_notes=args.legal_notes or None,
+            )
+        except (RegistryError, ValueError) as exc:
+            _print(f"register failed: {exc}", err=True)
+            return 2
+        verb = "registered" if row.get("created") else "updated"
+        _print(
+            f"voice {args.voice_key!r} {verb} in {db_path} "
+            f"(legal_status={row.get('legal_status')})"
+        )
+        return 0
+
+    if action == "publish":
+        db_path = default_registry_db()
+        if not db_path:
+            _print("No registry store resolved (set ZOLAI_DB_PATH).", err=True)
+            return 2
+        path = Path(args.manifest)
+        if not path.is_file():
+            _print(f"manifest not found: {path}", err=True)
+            return 2
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            result = publish_manifest(
+                db_path, manifest, provider_voice_id=getattr(args, "provider_voice_id", None)
+            )
+        except (RegistryError, ValueError, OSError) as exc:
+            _print(f"publish failed: {exc}", err=True)
+            return 2
+        _print(
+            f"published batch {result['batch_id']!r} (voice {result['voice_key']!r}): "
+            f"+{result['items']['inserted']} insert, {result['items']['updated']} update"
+            + (f", {result['items']['errors']} skipped" if result["items"]["errors"] else "")
+        )
+        _print(f"legal_status={result['legal_status']} publishable={result['publishable']}")
+        return 0
+
+    _print(f"Unknown core action: {action}", err=True)
+    return 2
+
+
 def _menu_actions() -> list[tuple[str, str, Callable[[], int]]]:
     return [
         (
@@ -918,6 +1207,15 @@ def _menu_actions() -> list[tuple[str, str, Callable[[], int]]]:
             lambda: cmd_setup(
                 argparse.Namespace(
                     setup_target="piper", force=False, python=None, no_dev=False, no_build=False
+                )
+            ),
+        ),
+        (
+            "Setup MMS (torch + transformers venv, ~1 GB)",
+            "setup mms",
+            lambda: cmd_setup(
+                argparse.Namespace(
+                    setup_target="mms", force=False, python=None, no_dev=False, no_build=False
                 )
             ),
         ),
@@ -1136,14 +1434,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = sub.add_parser(
         "setup",
-        help="Set up project components (python, web, piper, env, db, all)",
+        help="Set up project components (python, web, piper, mms, env, db, all)",
     )
     setup.add_argument(
         "setup_target",
         nargs="?",
         default="all",
-        choices=["all", "python", "web", "piper", "env", "db"],
-        help="Component to set up (default: all)",
+        choices=["all", "python", "web", "piper", "mms", "env", "db"],
+        help="Component to set up (default: all; mms is opt-in, it is ~1 GB)",
     )
     setup.add_argument(
         "--force",

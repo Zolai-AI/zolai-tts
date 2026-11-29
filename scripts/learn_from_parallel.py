@@ -218,15 +218,15 @@ def main() -> int:
     for path in (args.words, WORKSPACE_ROOT / "zolai-tts" / "scripts" / "gloss_words.txt"):
         if path and path.is_file():
             words += [
-                l.strip()
-                for l in path.read_text().splitlines()
-                if l.strip() and not l.startswith("#")
+                line.strip()
+                for line in path.read_text().splitlines()
+                if line.strip() and not line.startswith("#")
             ]
     if args.all:
         words = words or [
-            l.strip()
-            for l in (REPO_ROOT / "scripts" / "gloss_words.txt").read_text().splitlines()
-            if l.strip() and not l.startswith("#")
+            line.strip()
+            for line in (REPO_ROOT / "scripts" / "gloss_words.txt").read_text().splitlines()
+            if line.strip() and not line.startswith("#")
         ]
     words = list(dict.fromkeys(w.lower() for w in words))
     if not words:
@@ -271,19 +271,18 @@ def main() -> int:
                 f"   {c['english']:22s} lift={c['lift']:8.1f}  "
                 f"sent={c['sentences']:5d}  cov={c['coverage']:.2f}"
             )
+        disagrees = bool(
+            r["dictionary_gloss"]
+            and r["candidates"]
+            and not any(
+                c["english"] in (r["dictionary_gloss"] or "").lower() for c in r["candidates"][:2]
+            )
+        )
+        marker = "  ← CORPUS DISAGREES (homograph / wrong sense)" if disagrees else ""
         print(
             f"   dictionary says: {r['dictionary_gloss']!r} "
             f"[{r['dictionary_source'] or '—'}]"
-            f"{
-                '  ← CORPUS DISAGREES (homograph / wrong sense)'
-                if r['dictionary_gloss']
-                and r['candidates']
-                and not any(
-                    c['english'] in (r['dictionary_gloss'] or '').lower()
-                    for c in r['candidates'][:2]
-                )
-                else ''
-            }"
+            f"{marker}"
         )
     return 0
 

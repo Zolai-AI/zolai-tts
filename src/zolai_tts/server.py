@@ -458,10 +458,8 @@ def create_app() -> FastAPI:
 
     # Best-effort core settings sync at startup (opt-in, never blocks the studio).
     if os.getenv("ZOLAI_TTS_CORE_SYNC", "").strip().lower() in ("1", "true", "yes"):
-        try:
+        with contextlib.suppress(CoreError, OSError, ValueError):
             apply_core_overrides(sync_provider_overrides(_core()))
-        except (CoreError, OSError, ValueError):
-            pass
 
     @app.get("/api/core/status")
     def core_status() -> dict[str, Any]:
@@ -799,7 +797,10 @@ def create_app() -> FastAPI:
         if not voice:
             return _err("A voice is required.")
 
-        ext = fmt or ("wav" if provider in ("piper", "gemini") else "mp3")
+        # Local engines always emit WAV; the extension must match the bytes the
+        # provider actually writes (a .mp3 wrapping PCM data breaks playback).
+        _WAV_ONLY = ("piper", "gemini", "mms")
+        ext = "wav" if provider in _WAV_ONLY else fmt or "mp3"
         if not _EXT_RE.match(ext):
             return _err("Invalid audio format.")
         out_name = str(payload.get("out_name") or "").strip()
