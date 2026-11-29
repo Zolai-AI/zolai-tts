@@ -70,7 +70,7 @@ uv run zolai-tts setup all
 
 # Or set up components individually:
 uv run zolai-tts setup env      # .env from .env.example
-uv run zolai-tts setup python   # uv sync --extra dev --extra serve
+uv run zolai-tts setup python   # uv sync --extra dev --extra ui
 uv run zolai-tts setup web      # bun install + bun run build
 uv run zolai-tts setup piper    # Python 3.12 venv + piper-tts (local ONNX)
 uv run zolai-tts setup mms      # Python 3.12 venv + torch/transformers (~1 GB, opt-in)
@@ -134,13 +134,18 @@ today's English voices speak the language legibly.
 
 ```bash
 # Works with any installed English voice — the bridge is automatic for Zolai text:
-uv run --extra serve zolai-tts synth -- --provider piper --language ted \
-  --voice en_US-lessac-medium --text "Kei in nang. Khua nih hi." --out /tmp/zolai-bridge.wav
+# "Kei in nang it hi." = "I love you." (§4 pronouns/ergative · §6 SOV · all attested)
+uv run --extra ui zolai-tts synth -- --provider piper --language ted \
+  --voice en_US-lessac-medium --text "Kei in nang it hi." --out /tmp/zolai-bridge.wav
 
 # Force the bridge off (raw espeak English reading) for comparison:
-uv run --extra serve zolai-tts synth -- --provider piper --language ted --bridge off \
-  --voice en_US-lessac-medium --text "Kei in nang." --out /tmp/zolai-raw.wav
+uv run --extra ui zolai-tts synth -- --provider piper --language ted --bridge off \
+  --voice en_US-lessac-medium --text "Ka tui dot hi." --out /tmp/zolai-raw.wav
 ```
+
+Both examples are attested Zolai, not invented: `Kei in nang it hi.` = "I love
+you", `Ka tui dot hi.` = "I want water" — source `zolai-wiki/linguistics/`
+`tedim_pau_language_reference.md` §4, §6.
 
 The result JSON reports `bridged_text`, the per-word mapping, any phonemes the
 voice lacked, and the tone mode, so every synthesis is auditable.

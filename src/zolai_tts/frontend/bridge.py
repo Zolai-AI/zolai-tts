@@ -42,11 +42,12 @@ Usage
 -----
     from zolai_tts.frontend.bridge import bridge, respell
 
-    result = bridge("Kei in nang it hi.")
-    result.text        # '[[kej]] [[ʔin]] [[naŋ]] [[ʔit]] [[hi]].'
-    result.words       # {'kei': 'kej', 'in': 'ʔin', ...}
+    result = bridge("Kei in nang it hi.")   # "I love you." (§4; SOV §6, all attested)
+    result.text        # '[[keɪ]] [[ʔin]] [[naŋ]] [[ʔit]] [[hi]].'
+    result.words       # {'kei': 'keɪ', 'in': 'ʔin', 'nang': 'naŋ', 'it': 'ʔit', 'hi': 'hi'}
 
     respell("Kei in nang it hi.")   # English-style respelling for hosted models
+    # Another attested pattern: "Ka tui dot hi." = "I want water." (§6 SOV block)
 """
 
 from __future__ import annotations
@@ -153,11 +154,11 @@ _SCAN_ORDER: tuple[str, ...] = tuple(
 #: never /ɪn/; "it" love never /ɪt/ "it"). Sources: tedim_pau §4, §11;
 #: phonetics_ipa §3.1.  Callers may pass extra entries via ``lexicon=``.
 PRONUN_LEXICON: Mapping[str, str] = {
-    "i": "ʔi",  # 1st person inclusive plural
-    "in": "ʔin",  # ergative agent marker
-    "it": "ʔit",  # love (verb/noun)
-    "uh": "ʔuh",  # plural marker
-    "ei": "ʔeɪ",  # we/us (exclusive) — same eɪ beat as any "ei" (§3.3)
+    "i": "ʔi",  # 1st person inclusive plural "we (incl. you)" (§4)
+    "in": "ʔin",  # ergative agent marker (§4 — a marker, not a pronoun)
+    "it": "ʔit",  # "to love" (dictionary) — never English /ɪt/
+    "uh": "ʔuh",  # plural suffix (§4)
+    "ei": "ʔeɪ",  # "we" (§4; DB: inclusive) — same eɪ beat as "ei" (§3.3)
     "eng": "ʔeŋ",  # variant 1sg marker in some registers
 }
 
