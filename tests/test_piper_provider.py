@@ -113,11 +113,15 @@ def test_bridge_auto_applies_for_zolai_text_on_english_voice(
     monkeypatch.setattr("zolai_tts.providers.piper.piper_voices_dir", lambda: voices_dir)
     model = _RecordingModel()
     provider = PiperProvider(language="ted", load_voice=lambda v: model)
-    result = provider.synthesize("Kei in nang it hi.", "en_US-lessac-medium", tmp_path / "o.wav")
+    result = provider.synthesize(
+        "Amaute khempeuh in ne-in a kham uh hi.", "en_US-lessac-medium", tmp_path / "o.wav"
+    )
 
-    assert model.texts == ["[[keɪ]] [[ʔin]] [[naŋ]] [[ʔit]] [[hi]]."]
+    assert model.texts == [
+        "[[amaʊte]] [[kʰempeuh]] [[ʔin]] [[ne in]] [[a]] [[kʰam]] [[ʔuh]] [[hi]]."
+    ]
     assert result.metadata["bridge"] == "ipa"
-    assert result.metadata["bridge_words"]["nang"] == "naŋ"
+    assert result.metadata["bridge_words"]["uh"] == "ʔuh"
 
 
 def test_bridge_off_for_english_language(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

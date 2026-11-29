@@ -251,7 +251,7 @@ def test_dry_run_plan_reports_bridge_and_tone(client: TestClient) -> None:
         "/api/synthesize",
         json={
             "provider": "piper",
-            "text": "Kei in nang it hi.",
+            "text": "Tua ciangin Jesuh zong a kap hi.",
             "voice": "en_US-lessac-medium",
             "language": "ted",
             "dry_run": True,
@@ -267,7 +267,7 @@ def test_dry_run_hosted_respell_uses_respected_text(client: TestClient) -> None:
         "/api/synthesize",
         json={
             "provider": "gemini",
-            "text": "Kei in nang it hi.",
+            "text": "Tua ciangin Jesuh zong a kap hi.",
             "voice": "Kore",
             "language": "ted",
             "bridge": "respell",
@@ -276,9 +276,9 @@ def test_dry_run_hosted_respell_uses_respected_text(client: TestClient) -> None:
     )
     assert res.status_code == 200
     plan = res.json()["plan"]
-    assert plan["respelled_text"] == "Kay in nang it hee."
+    assert plan["respelled_text"] == "Tooa ceeangeen Jehsooh zong a kap hee."
     sent = plan["request"]["input"][0]["content"][0]["text"]
-    assert sent == "Kay in nang it hee."
+    assert sent == "Tooa ceeangeen Jehsooh zong a kap hee."
 
 
 def test_bridge_validation(client: TestClient) -> None:

@@ -42,12 +42,24 @@ Usage
 -----
     from zolai_tts.frontend.bridge import bridge, respell
 
-    result = bridge("Kei in nang it hi.")   # "I love you." (§4; SOV §6, all attested)
-    result.text        # '[[keɪ]] [[ʔin]] [[naŋ]] [[ʔit]] [[hi]].'
-    result.words       # {'kei': 'keɪ', 'in': 'ʔin', 'nang': 'naŋ', 'it': 'ʔit', 'hi': 'hi'}
+    # Attested Bible sentences (source: data/zolai.db bible_verses, zo_tedim2010).
+    result = bridge("Tua ciangin Jesuh zong a kap hi.")   # "Jesus wept." (JHN 11:35)
+    result.text        # '[[tua]] [[tɕiaŋin]] [[dʒesuh]] [[zoŋ]] [[a]] [[kap]] [[hi]].'
+    result.words       # {'tua': 'tua', 'ciangin': 'tɕiaŋin', 'zong': 'zoŋ', ...}
 
-    respell("Kei in nang it hi.")   # English-style respelling for hosted models
-    # Another attested pattern: "Ka tui dot hi." = "I want water." (§6 SOV block)
+    # Ergative 'in' and plural 'uh' get glottal attacks (MRK 6:42):
+    bridge("Amaute khempeuh in ne-in a kham uh hi.").text
+    #   '[[amaʊte]] [[kʰempeuh]] [[ʔin]] [[ne in]] [[a]] [[kʰam]] [[ʔuh]] [[hi]].'
+
+    respell("Tua ciangin Jesuh zong a kap hi.")  # English-style hint for hosted models
+
+Grounded examples (learned from the corpus, not invented)
+--------------------------------------------------------
+| Zolai (zo_tedim2010)            | English (KJV)                     | Ref      |
+|---------------------------------|-----------------------------------|----------|
+| `Tua ciangin Jesuh zong a kap hi.` | Jesus wept.                      | JHN 11:35 |
+| `Amaute khempeuh in ne-in a kham uh hi.` | they all ate, and were filled | MRK 6:42 |
+| `thuhilhnate simmawhbawl kei un.` | Despise not prophesyings.         | 1TH 5:20 |
 """
 
 from __future__ import annotations

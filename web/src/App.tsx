@@ -152,7 +152,9 @@ function StudioView() {
   const [baseUrl, setBaseUrl] = useState(() => initialSettings.baseUrl ?? '')
   const [customModel, setCustomModel] = useState(() => initialSettings.customModel ?? '')
   const [customVoice, setCustomVoice] = useState(() => initialSettings.customVoice ?? '')
-  const [text, setText] = useState('Dam maw? Zomi')
+  // Default demo text is an attested Bible verse ("Jesus wept." — JHN 11:35, from
+  // data/zolai.db bible_verses), so the first thing synthesized is real Zolai.
+  const [text, setText] = useState('Tua ciangin Jesuh zong a kap hi.')
   const [dryRun, setDryRun] = useState(() => initialSettings.dryRun ?? true)
   const [bridge, setBridge] = useState(() => initialSettings.bridge ?? 'auto')
   const [tone, setTone] = useState(() => initialSettings.tone ?? 'off')
@@ -195,7 +197,11 @@ function StudioView() {
     setProvider((current) =>
       providers.some((item) => item.name === current)
         ? current
-        : (providers.find((item) => !item.hosted)?.name ?? providers[0].name),
+        // Piper first: it works out of the box (installed voices + IPA bridge).
+        // MMS needs the heavy torch stack, so never default to it.
+        : (providers.find((item) => item.name === 'piper')?.name ??
+          providers.find((item) => !item.hosted)?.name ??
+          providers[0].name),
     )
   }, [providers])
 
@@ -206,6 +212,18 @@ function StudioView() {
       return catalog ? [[catalog.provider, catalog] as const] : []
     }),
   ) as Record<string, Catalog>
+
+  // A local engine whose catalog reports it is not installed (MMS without the
+  // torch stack) is a dead end for a fresh visitor — fall back to Piper, which
+  // works with installed voices + the IPA bridge. An explicit user choice of
+  // MMS on a machine where it IS installed never hits this (no catalog error).
+  useEffect(() => {
+    if (provider !== 'mms') return
+    const err = catalogs.mms?.error
+    if (err && /not installed/i.test(err) && providers.some((item) => item.name === 'piper')) {
+      setProvider('piper')
+    }
+  }, [provider, catalogs, providers])
 
   const runsQuery = useRunsQuery()
   const recordingsQuery = useRecordingsQuery()

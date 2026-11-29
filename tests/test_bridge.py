@@ -44,9 +44,21 @@ def test_every_bridge_output_symbol_is_in_the_common_inventory() -> None:
 
 
 def test_pronouns_and_markers_get_glottal_clean_attacks() -> None:
-    result = bridge("Kei in nang it hi.")
-    assert result.words == {"kei": "keɪ", "in": "ʔin", "nang": "naŋ", "it": "ʔit", "hi": "hi"}
-    assert result.text == "[[keɪ]] [[ʔin]] [[naŋ]] [[ʔit]] [[hi]]."
+    # Attested verse (MRK 6:42): ergative `in` and plural `uh` get glottal attacks.
+    result = bridge("Amaute khempeuh in ne-in a kham uh hi.")
+    assert result.words == {
+        "amaute": "amaʊte",
+        "khempeuh": "kʰempeuh",
+        "in": "ʔin",
+        "ne-in": "ne in",
+        "a": "a",
+        "kham": "kʰam",
+        "uh": "ʔuh",
+        "hi": "hi",
+    }
+    assert result.text == (
+        "[[amaʊte]] [[kʰempeuh]] [[ʔin]] [[ne in]] [[a]] [[kʰam]] [[ʔuh]] [[hi]]."
+    )
     assert result.bridged is True
 
 
@@ -136,4 +148,5 @@ def test_respell_caps_and_punctuation_survive() -> None:
 
 
 def test_respell_is_text_level() -> None:
-    assert respell("Kei in nang it hi.") == "Kay in nang it hee."
+    # "Jesus wept." (JHN 11:35) — hosted-provider English-style respelling hint.
+    assert respell("Tua ciangin Jesuh zong a kap hi.") == "Tooa ceeangeen Jehsooh zong a kap hee."

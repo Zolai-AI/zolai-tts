@@ -134,18 +134,19 @@ today's English voices speak the language legibly.
 
 ```bash
 # Works with any installed English voice — the bridge is automatic for Zolai text:
-# "Kei in nang it hi." = "I love you." (§4 pronouns/ergative · §6 SOV · all attested)
+# "Jesus wept." — attested verse, JHN 11:35 (data/zolai.db bible_verses, zo_tedim2010)
 uv run --extra ui zolai-tts synth -- --provider piper --language ted \
-  --voice en_US-lessac-medium --text "Kei in nang it hi." --out /tmp/zolai-bridge.wav
+  --voice en_US-lessac-medium --text "Tua ciangin Jesuh zong a kap hi." --out /tmp/zolai-bridge.wav
 
 # Force the bridge off (raw espeak English reading) for comparison:
 uv run --extra ui zolai-tts synth -- --provider piper --language ted --bridge off \
-  --voice en_US-lessac-medium --text "Ka tui dot hi." --out /tmp/zolai-raw.wav
+  --voice en_US-lessac-medium --text "Amaute khempeuh in ne-in a kham uh hi." --out /tmp/zolai-raw.wav
 ```
 
-Both examples are attested Zolai, not invented: `Kei in nang it hi.` = "I love
-you", `Ka tui dot hi.` = "I want water" — source `zolai-wiki/linguistics/`
-`tedim_pau_language_reference.md` §4, §6.
+Both examples are verbatim from the Bible corpus (learned, not invented):
+`Tua ciangin Jesuh zong a kap hi.` = "Jesus wept." (JHN 11:35);
+`Amaute khempeuh in ne-in a kham uh hi.` = "And they did all eat, and were
+filled." (MRK 6:42) — source `data/zolai.db` → `bible_verses.zo_tedim2010`.
 
 The result JSON reports `bridged_text`, the per-word mapping, any phonemes the
 voice lacked, and the tone mode, so every synthesis is auditable.
