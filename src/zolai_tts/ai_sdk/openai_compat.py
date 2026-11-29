@@ -70,7 +70,16 @@ def synthesize_speech(request: AudioRequest) -> AudioResult:
         )
 
     try:
-        client = openai.OpenAI(api_key=api_key, base_url=request.config.base_url)
+        from zolai_tts.providers._http_cache import get_client
+
+        client = get_client(
+            f"openai_compat:{request.config.provider}",
+            request.config.base_url or "",
+            api_key,
+            lambda: openai.OpenAI(api_key=api_key, base_url=request.config.base_url),
+            # Rebuild if the SDK entry point changed (tests, monkeypatched client).
+            validate=lambda built: type(built) is openai.OpenAI,
+        )
         response = client.audio.speech.create(**body)
         # openai SDK returns a response object with write_to_file/stream_to_file/content
         out = Path(request.out_path)

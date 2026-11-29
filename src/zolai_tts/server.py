@@ -33,6 +33,7 @@ import contextlib
 import io
 import os
 import re
+import hashlib
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,6 +62,9 @@ from zolai_tts.core_client import (
 from zolai_tts.costing import BudgetLimits, check_budget, estimate_cost
 from zolai_tts.db import Repository, get_database, new_id
 from zolai_tts.frontend.bridge import ZOLAI_LANGUAGE_CODES, respell
+from zolai_tts.frontend.g2p import g2p, DIGRAPHS as ZOLAI_DIGRAPHS
+from zolai_tts.frontend.normalize import normalize_with_provenance
+from zolai_tts.frontend.phonemize import phonemize
 from zolai_tts.inference.base import ProviderError, get_provider, list_providers, provider_meta
 from zolai_tts.paths import store_dir, web_dist_path
 from zolai_tts.providers import gemini as gemini_provider  # noqa: F401  (registers)
@@ -77,6 +81,7 @@ from zolai_tts.registry import (
 from zolai_tts.secrets import set_secret
 from zolai_tts.secrets import status as secrets_view
 from zolai_tts.storage import build_storage, key_for
+from zolai_tts.styles import _PRESETS, capabilities, presets, resolve_params
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,80}$")
@@ -94,9 +99,65 @@ _CATALOG_TTL = float(os.getenv("ZOLAI_TTS_CATALOG_TTL_SECONDS", "300"))
 _CACHE: dict[str, tuple[tuple[str, str], float, Any]] = {}
 
 
+_PREVIEW_DIR = Path(os.getenv("ZOLAI_TTS_PREVIEW_DIR", str(Path.home() / ".zolai-tts" / "cache" / "previews")))
+
+
 def _catalog_cache_clear() -> None:
     """Drop the memoized provider catalogs (tests / credential changes)."""
     _CACHE.clear()
+
+
+def _preview_cache_key(
+    provider: str,
+    voice: str,
+    text: str,
+    bridge: str | None,
+    style: str | None,
+    *,
+    model: str | None = None,
+    language: str | None = None,
+    params: dict[str, Any] | None = None,
+) -> str:
+    """Content-addressable key for preview caching."""
+    h = hashlib.sha256()
+    for part in (provider, voice, text, bridge or "", style or "", model or "", language or ""):
+        h.update(part.encode("utf-8"))
+        h.update(b"\x00")
+    if params:
+        h.update(json.dumps(params, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    return h.hexdigest()
+
+
+def _preview_path(key: str, ext: str = "wav") -> Path:
+    """Return the path for a cached preview file."""
+    return _PREVIEW_DIR / f"{key}.{ext}"
+
+
+def _prune_previews(max_age_seconds: int | None) -> None:
+    """Remove preview files older than max_age_seconds."""
+    if not max_age_seconds or not _PREVIEW_DIR.is_dir():
+        return
+    now = time.time()
+    for p in _PREVIEW_DIR.glob("*.wav"):
+        try:
+            if now - p.stat().st_mtime > max_age_seconds:
+                p.unlink()
+        except OSError:
+            pass
+
+
+def _styles_endpoint_payload(provider: str | None = None) -> dict[str, Any]:
+    """Build the response payload for /api/styles."""
+    if provider:
+        caps = capabilities(provider)
+        pres = presets(provider)
+        return {"ok": True, "capabilities": caps, "presets": pres}
+    return {
+        "ok": True,
+        "providers": sorted(_PRESETS),
+        "capabilities": {p: capabilities(p) for p in _PRESETS},
+        "presets": {p: list(presets(p)) for p in _PRESETS},
+    }
 
 
 MIME_BY_EXT = {
@@ -569,6 +630,58 @@ def create_app() -> FastAPI:
         apply_core_overrides(overrides)
         return {"ok": True, "overrides": overrides, "synced_at": _iso_now()}
 
+    # ------------------------------------------------------ core data (lexicon/sentences)
+
+    @app.get("/api/core/lexicon/search")
+    def core_lexicon_search(
+        q: str = "",
+        limit: int = 20,
+        cursor: str | None = None,
+        source_language: str | None = None,
+        target_language: str | None = None,
+    ) -> Any:
+        q = (q or "").strip()
+        if not q:
+            return {"items": [], "count": 0, "query": q, "next_cursor": None}
+        try:
+            return _core().lexicon_search(
+                q,
+                limit=max(1, min(limit, 50)),
+                cursor=cursor,
+                source_language=source_language,
+                target_language=target_language,
+            )
+        except CoreError as exc:
+            return _err(str(exc), status=401 if isinstance(exc, CoreAuthError) else 502)
+
+    @app.get("/api/core/lexicon/word/{word}")
+    def core_lexicon_word(word: str) -> Any:
+        word = (word or "").strip()
+        if not word:
+            return _err("word is required")
+        try:
+            return _core().lexicon_word(word)
+        except CoreError as exc:
+            status = 404 if "404" in str(exc) else (401 if isinstance(exc, CoreAuthError) else 502)
+            return _err(str(exc), status=status)
+
+    @app.get("/api/core/sentences")
+    def core_sentences(
+        q: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+        language: str | None = None,
+    ) -> Any:
+        try:
+            return _core().list_sentences(
+                q=(q or "").strip() or None,
+                limit=max(1, min(limit, 50)),
+                offset=max(0, offset),
+                language=(language or "").strip() or None,
+            )
+        except CoreError as exc:
+            return _err(str(exc), status=401 if isinstance(exc, CoreAuthError) else 502)
+
     # ------------------------------------------------------------ TTS registry
 
     @app.post("/api/registry/voices")
@@ -714,6 +827,213 @@ def create_app() -> FastAPI:
         if "results" in result:
             result = {**result, "ok": True, "all_ok": bool(result.get("ok"))}
         return result
+
+    # ---------------------------------------------------------------- styles
+
+    @app.get("/api/styles")
+    def styles(provider: str | None = None) -> Any:
+        if provider and provider not in _PRESETS:
+            return _err(f"Unknown provider: {provider}", status=404)
+        return _styles_endpoint_payload(provider)
+
+    # --------------------------------------------------------------- analyze
+
+    @app.post("/api/analyze")
+    def analyze(payload: Annotated[dict[str, Any], Body()]) -> Any:
+        text = str(payload.get("text") or "")
+        language = str(payload.get("language") or DEFAULT_LANGUAGE).strip().lower() or DEFAULT_LANGUAGE
+        if not text.strip():
+            return _err("text is required.")
+        if language not in ZOLAI_LANGUAGE_CODES:
+            language = DEFAULT_LANGUAGE
+
+        normalized, provenance = normalize_with_provenance(text)
+        changed = normalized != text
+        phonemes = ""
+        phoneme_error: str | None = None
+        try:
+            phonemes = phonemize(normalized, language)
+        except Exception as exc:  # noqa: BLE001
+            phoneme_error = str(exc)
+
+        graphemes = g2p(normalized, language)
+        vowels_found = sorted({ch for ch in normalized.lower() if ch in "aeiouɛɔ"})
+        vowel_ref = {
+            "a": {"name": "open front", "example": "father"},
+            "e": {"name": "close-mid front", "example": "bed"},
+            "i": {"name": "close front", "example": "machine"},
+            "o": {"name": "close-mid back", "example": "go"},
+            "u": {"name": "close back", "example": "rule"},
+            "ɛ": {"name": "open-mid front", "example": "bed (open)"},
+            "ɔ": {"name": "open-mid back", "example": "thought"},
+        }
+        vowel_reference = {v: vowel_ref[v] for v in vowels_found if v in vowel_ref}
+        digraphs_found = sorted({d for d in ZOLAI_DIGRAPHS if d in normalized.lower()})
+        tone_marks_found = sorted({ch for ch in normalized if ch in "\u0300\u0301\u0302\u030c\u0304"})
+
+        return {
+            "ok": True,
+            "original": text,
+            "normalized": normalized,
+            "changed": changed,
+            "provenance": provenance,
+            "language": language,
+            "graphemes": graphemes,
+            "phonemes": phonemes,
+            "phoneme_error": phoneme_error,
+            "vowels_found": vowels_found,
+            "vowel_reference": vowel_reference,
+            "digraphs_found": digraphs_found,
+            "tone_marks_found": tone_marks_found,
+            "char_count": len(normalized),
+            "word_count": len(normalized.split()),
+        }
+
+    # --------------------------------------------------------------- preview
+
+    @app.post("/api/preview")
+    def preview(payload: Annotated[dict[str, Any], Body()]) -> Any:
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return _err("text is required.")
+        provider = str(payload.get("provider") or "piper").strip().lower()
+        voice = str(payload.get("voice") or "").strip()
+        model = str(payload.get("model") or "").strip() or None
+        language = str(payload.get("language") or DEFAULT_LANGUAGE).strip().lower() or DEFAULT_LANGUAGE
+        bridge_mode = str(payload.get("bridge_mode") or payload.get("bridge") or "auto").strip().lower()
+        style = str(payload.get("style") or "").strip() or None
+        raw_params = payload.get("params")
+        params = dict(raw_params) if isinstance(raw_params, dict) else {}
+
+        meta = provider_meta(provider)
+        if not meta:
+            return _err(f"Unknown provider: {provider}", status=404)
+
+        # Apply style preset
+        resolved = resolve_params(provider, style, params)
+        effective_params = dict(resolved.get("params") or {})
+
+        # Bridge handling
+        request_text = text
+        if provider == "piper":
+            if bridge_mode == "on":
+                request_text = respell(text)
+            elif bridge_mode == "auto" and language in ZOLAI_LANGUAGE_CODES:
+                request_text = respell(text)
+        elif bridge_mode == "respell":
+            request_text = respell(text)
+
+        # Cache key
+        cache_key = _preview_cache_key(
+            provider,
+            voice or "",
+            request_text,
+            bridge_mode,
+            style,
+            model=model,
+            language=language,
+            params=effective_params,
+        )
+        ext = "wav"
+        cached_path = _preview_path(cache_key, ext)
+        cached = cached_path.is_file() and cached_path.stat().st_size > 0
+
+        started = time.time()
+        if not cached:
+            _PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+            options: dict[str, Any] = {"language": language}
+            if model and provider in ("gemini", "openrouter", "mms"):
+                options["model"] = model
+            if provider == "piper":
+                options["bridge_mode"] = bridge_mode
+                options["tone"] = effective_params.get("tone", "off")
+                piper_params = {
+                    k: v for k, v in effective_params.items()
+                    if k in {"length_scale", "noise_scale", "noise_w_scale", "volume", "speaker_id"}
+                }
+                if piper_params:
+                    options["params"] = piper_params
+            if provider == "gemini":
+                style_val = effective_params.get("style")
+                if isinstance(style_val, str) and style_val.strip():
+                    options["style"] = style_val.strip()
+            if provider == "openrouter":
+                style_val = effective_params.get("style")
+                if isinstance(style_val, str) and style_val.strip():
+                    options["style"] = style_val.strip()
+
+            try:
+                engine = get_provider(provider, **options)
+                result = engine.synthesize(request_text, voice, cached_path)
+            except Exception as exc:  # noqa: BLE001
+                return _err(str(exc), status=500)
+
+            duration_seconds = float(getattr(result, "duration_seconds", 0.0) or 0.0)
+            runtime = getattr(result, "runtime", None)
+            synthesis_seconds = float(getattr(result, "synthesis_seconds", 0.0) or 0.0)
+        else:
+            # Read cached metadata is not stored; return what we know
+            duration_seconds = 0.0
+            runtime = None
+            synthesis_seconds = 0.0
+            # Try to read duration from wav header
+            try:
+                import wave
+                with wave.open(str(cached_path), "rb") as wf:
+                    frames = wf.getnframes()
+                    rate = wf.getframerate()
+                    duration_seconds = frames / float(rate) if rate else 0.0
+                    runtime = {"sample_rate": rate}
+            except Exception:  # noqa: BLE001
+                pass
+
+        elapsed = round(time.time() - started, 3)
+        file_bytes = cached_path.stat().st_size if cached_path.exists() else 0
+
+        return {
+            "ok": True,
+            "preview_id": cache_key,
+            "audio_url": f"/api/preview/{cache_key}?ext={ext}",
+            "cached": cached,
+            "elapsed_seconds": elapsed,
+            "provider": provider,
+            "voice": voice,
+            "style": style,
+            "params": effective_params,
+            "bytes": file_bytes,
+            "duration_seconds": duration_seconds,
+            "runtime": runtime,
+            "synthesis_seconds": synthesis_seconds,
+        }
+
+    @app.get("/api/preview/{token}")
+    def preview_audio(token: str, ext: str = "wav") -> Any:
+        if not _SAFE_ID_RE.match(token):
+            return _err("invalid preview token", status=400)
+        if not _EXT_RE.match(ext):
+            return _err("invalid extension", status=400)
+        path = _preview_path(token, ext)
+        if not path.is_file():
+            return _err("preview not found", status=404)
+        mime = MIME_BY_EXT.get(ext, "application/octet-stream")
+        return FileResponse(str(path), media_type=mime, filename=f"preview.{ext}")
+
+    @app.delete("/api/preview")
+    def preview_clear(max_age_seconds: int = 0) -> Any:
+        if not _PREVIEW_DIR.is_dir():
+            return {"ok": True, "deleted": 0}
+        now = time.time()
+        deleted = 0
+        for p in _PREVIEW_DIR.glob("*"):
+            if not p.is_file():
+                continue
+            try:
+                if max_age_seconds <= 0 or (now - p.stat().st_mtime) > max_age_seconds:
+                    p.unlink()
+                    deleted += 1
+            except OSError:
+                pass
+        return {"ok": True, "deleted": deleted}
 
     # -------------------------------------------------------------- synthesis
 

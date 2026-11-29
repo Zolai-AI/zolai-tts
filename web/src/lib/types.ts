@@ -379,3 +379,219 @@ export interface PiperDownloadResult {
   status?: PiperVoicesStatus
   results?: PiperDownloadResult[]
 }
+
+// ---------------------------------------------------------------- zolai-core
+
+export interface CoreStatus {
+  ok: true
+  core: {
+    base_url: string
+    key_present: boolean
+    reachable: boolean
+    health: Record<string, string | number | boolean | null> | null
+    health_error: string | null
+    registry: { ok: boolean; count: number; error: string | null }
+    providers: { ok: boolean; count: number; error: string | null }
+  }
+  registry: {
+    ok: boolean
+    path: string | null
+    error?: string | null
+    voices?: { total: number; active: number; verified: number }
+    generations?: { total: number; batches: number }
+  }
+  overrides: Record<string, Record<string, string | number | boolean>>
+}
+
+export interface CoreVoice {
+  voice_key: string
+  provider: string
+  provider_voice_id: string
+  style_default: string | null
+  is_active: boolean
+  legal_status: string
+  legal_notes: string | null
+  publishable: boolean
+}
+
+export interface CoreVoicesResponse {
+  ok: true
+  count: number
+  voices: CoreVoice[]
+}
+
+export interface CoreGeneration {
+  id: number
+  voice_id: number
+  batch_id: string
+  input_sha256: string
+  source_ref: string | null
+  model: string
+  api_version: string | null
+  style: string | null
+  manifest_path: string | null
+  created_at: string
+}
+
+export interface CoreGenerationsResponse {
+  ok: true
+  count: number
+  generations: CoreGeneration[]
+}
+
+export interface CoreProviderRow {
+  provider: string
+  core_managed: boolean
+  catalog_id: string | null
+  base_url: string | null
+  selected_model: string | null
+  tier: string | null
+  enabled: boolean | null
+}
+
+export interface CoreProvidersResponse {
+  ok: true
+  providers: CoreProviderRow[]
+  count: number
+}
+
+export interface CoreSyncResponse {
+  ok: true
+  overrides: Record<string, Record<string, string | number | boolean>>
+  synced_at: string
+}
+
+/* ---------- Playground (ephemeral preview + styles) ---------- */
+
+export interface StylePreset {
+  id: string
+  label: string
+  description?: string
+  params?: Record<string, unknown>
+}
+
+export interface ParamRange {
+  min: number
+  max: number
+  step: number
+  default: number
+}
+
+export interface StyleCapabilities {
+  provider: string
+  params: Record<string, ParamRange>
+  passthrough: boolean
+  text_transform: boolean
+  writable: boolean
+}
+
+export interface StylesResponse {
+  ok: boolean
+  provider?: string
+  presets?: StylePreset[]
+  capabilities?: StyleCapabilities
+  providers?: Record<string, { presets: StylePreset[]; capabilities: StyleCapabilities }>
+}
+
+export interface PreviewRequest {
+  text: string
+  provider: string
+  voice: string
+  model?: string | null
+  language?: string
+  style?: string | null
+  params?: Record<string, unknown>
+  bridge?: string
+  tone?: string
+  response_format?: string
+}
+
+export interface PreviewResponse {
+  ok: boolean
+  preview_id?: string
+  audio_url?: string
+  cached?: boolean
+  elapsed_seconds?: number
+  provider?: string
+  voice?: string
+  style?: string | null
+  params?: Record<string, unknown>
+  bytes?: number
+  duration_seconds?: number | null
+  runtime?: string | null
+  synthesis_seconds?: number | null
+  error?: string
+}
+
+export interface AnalyzeResponse {
+  ok: boolean
+  original: string
+  normalized: string
+  changed: boolean
+  provenance: string[]
+  language: string
+  graphemes: string
+  phonemes: string
+  phoneme_error?: string | null
+  vowels_found: string[]
+  vowel_reference: Record<string, { name: string; example: string }>
+  digraphs_found: string[]
+  tone_marks_found: string[]
+  char_count: number
+  word_count: number
+}
+
+/* ---------- Core lexicon / sentences for TTS playground ---------- */
+
+export interface CoreLexiconItem {
+  id?: string | number
+  headword?: string
+  word?: string
+  definition?: string
+  gloss?: string
+  english?: string
+  pos?: string
+  part_of_speech?: string
+  source_language?: string
+  target_language?: string
+  examples?: string[] | Array<{ text?: string; translation?: string }>
+  [key: string]: unknown
+}
+
+export interface CoreLexiconSearchResponse {
+  items: CoreLexiconItem[]
+  count?: number
+  total?: number
+  query?: string
+  next_cursor?: string | null
+  source?: string
+}
+
+export interface CoreLexiconWordResponse {
+  headword?: string
+  word?: string
+  definition?: string
+  gloss?: string
+  english?: string
+  pos?: string
+  part_of_speech?: string
+  senses?: Array<{ definition?: string; gloss?: string; examples?: string[] }>
+  examples?: string[] | Array<{ text?: string; translation?: string }>
+  [key: string]: unknown
+}
+
+export interface CoreSentenceItem {
+  id?: string | number
+  text: string
+  translation?: string | null
+  source?: string | null
+  language?: string | null
+  [key: string]: unknown
+}
+
+export interface CoreSentencesResponse {
+  items: CoreSentenceItem[]
+  count?: number
+  total?: number
+  source?: string
+}

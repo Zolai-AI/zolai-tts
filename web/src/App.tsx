@@ -57,7 +57,7 @@ import {
   AudioPlayerTimeDisplay,
   AudioPlayerTimeRange,
 } from '@/components/ai-elements/audio-player'
-import { AudioLines, BadgeCheck, Mic, Settings, Square, Volume2, Wallet } from 'lucide-react'
+import { AudioLines, BadgeCheck, Mic, Settings, Sparkles, Square, Volume2, Wallet } from 'lucide-react'
 
 import { api, formatDuration, money, queryKeys } from '@/lib/api'
 import {
@@ -75,6 +75,7 @@ import {
 } from '@/hooks/use-api'
 import { CostPanel } from '@/features/studio/cost-panel'
 import { ContributePanel } from '@/features/studio/contribute-panel'
+import { PlaygroundPanel } from '@/features/studio/playground-panel'
 import { ReviewPanel } from '@/features/studio/review-panel'
 import { SettingsPanel } from '@/features/studio/settings-panel'
 import { ThemeToggle } from '@/components/theme-toggle'
@@ -105,7 +106,7 @@ const DEFAULT_LANGUAGES: { code: string; label: string }[] = [
   { code: 'zolai', label: 'Zolai' },
   { code: 'zomi', label: 'Zomi' },
   { code: 'en', label: 'English' },
-] 
+]
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -896,6 +897,7 @@ function StudioView() {
 
 const NAV = [
   { value: 'studio', label: 'Studio', icon: AudioLines },
+  { value: 'playground', label: 'Playground', icon: Sparkles },
   { value: 'review', label: 'Sound check', icon: BadgeCheck },
   { value: 'contribute', label: 'Contribute', icon: Mic },
   { value: 'cost', label: 'Cost', icon: Wallet },
@@ -914,10 +916,10 @@ export default function App() {
     <TooltipProvider>
       <SidebarProvider>
         <Sidebar collapsible="icon">
-          <SidebarHeader className="gap-3 p-4">
-            <div className="flex items-center gap-2 overflow-hidden">
-              <div className="bg-primary text-primary-foreground flex size-8 shrink-0 items-center justify-center rounded-lg">
-                <AudioLines className="size-4" />
+          <SidebarHeader className="gap-3 p-4 group-data-[collapsible=icon]:p-2 group-data-[collapsible=icon]:items-center">
+            <div className="flex w-full items-center gap-2 overflow-hidden group-data-[collapsible=icon]:justify-center">
+              <div className="bg-primary text-primary-foreground flex size-8 shrink-0 items-center justify-center rounded-lg group-data-[collapsible=icon]:size-9">
+                <AudioLines className="size-4 group-data-[collapsible=icon]:size-5" />
               </div>
               <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
                 <span className="truncate text-sm font-semibold">Zolai TTS</span>
@@ -976,6 +978,7 @@ export default function App() {
           <div className="flex-1 p-4 md:p-6">
             <main className="mx-auto min-w-0 w-full max-w-7xl">
               {view === 'studio' ? <StudioView /> : null}
+              {view === 'playground' ? <PlaygroundPanel providers={providers} /> : null}
               {view === 'review' ? <ReviewPanel /> : null}
               {view === 'contribute' ? (
                 <ContributePanel languages={meta.data?.languages ?? []} />

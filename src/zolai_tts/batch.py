@@ -560,6 +560,39 @@ def run_live(
     }
 
 
+def _maybe_sync_registry(summary: dict[str, Any], voice: Voice) -> dict[str, Any] | None:
+    """Best-effort publish of a finished batch to the zolai-core registry.
+
+    Gated by ``ZOLAI_TTS_CORE_REGISTRY`` (default: on when a shared SQLite store
+    is resolvable). Never fails the batch — a core-less machine just skips.
+    """
+    raw = os.getenv("ZOLAI_TTS_CORE_REGISTRY", "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return None
+    from .registry import default_registry_db, publish_manifest
+
+    db_path = default_registry_db()
+    if not db_path:
+        if raw in ("1", "true", "yes", "on"):
+            summary["registry"] = {
+                "ok": False, "error": "no shared registry store (set ZOLAI_DB_PATH)"
+            }
+        return None
+    manifest_path = Path(summary.get("manifest") or "")
+    if not manifest_path.is_file():
+        summary["registry"] = {"ok": False, "error": f"manifest not found: {manifest_path}"}
+        return summary
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["manifest_path"] = str(manifest_path)
+    try:
+        result = publish_manifest(db_path, manifest, provider_voice_id=voice.provider_voice_id)
+    except Exception as exc:  # noqa: BLE001 - publish failure must not kill the batch
+        summary["registry"] = {"ok": False, "error": str(exc)}
+        return summary
+    summary["registry"] = {"ok": True, **result}
+    return summary
+
+
 def run_batch(args: argparse.Namespace) -> int:
     """CLI entry: resolve voice, then dry-run plan or (with ``--live``) synth."""
     spec = spec_for(args.provider)
@@ -616,6 +649,7 @@ def run_batch(args: argparse.Namespace) -> int:
     except (BatchError, VoiceLookupError) as exc:
         print(f"batch failed: {exc}", file=sys.stderr, flush=True)
         return 2
+    _maybe_sync_registry(summary, voice)
     print(json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False))
     return 0
 

@@ -43,13 +43,15 @@ def normalize_with_provenance(text: str, *, language: str = "ted") -> Normalizat
     """Return normalized text with an auditable provenance trail."""
     core = _core_normalize(text, language=language)
     if core is not None:
-        provenance = ["unicode_nfc", "remove_invisible", "trim_collapse_whitespace", "zolai_core"]
+        provenance: list[str] = [
+            "unicode_nfc", "remove_invisible", "trim_collapse_whitespace", "zolai_core"
+        ]
         return NormalizationResult(
             original=text, text=core, changed=core != text, provenance=provenance
         )
 
     normalized = unicodedata.normalize("NFC", text)
-    provenance: list[str] = ["unicode_nfc"]
+    provenance = ["unicode_nfc"]
     removed = re.sub(r"[\u200b\u200c\u200d\u200e\u200f\ufeff]", "", normalized)
     if removed != normalized:
         provenance.append("remove_invisible")

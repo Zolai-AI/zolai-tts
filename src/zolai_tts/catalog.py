@@ -406,7 +406,8 @@ def _extract_openrouter_speech(
         models.append(model_id.strip())
         all_voices.extend(voices)
         all_formats.extend(clean_formats)
-        pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
+        raw_pricing = item.get("pricing")
+        pricing: dict[str, Any] = dict(raw_pricing) if isinstance(raw_pricing, dict) else {}
         context_length = item.get("context_length")
         if context_length is not None:
             try:

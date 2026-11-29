@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react'
-import { KeyRound, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
+import { KeyRound, Link2, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 
 import {
   useClearSecretMutation,
+  useCoreProvidersQuery,
+  useCoreSettingsMutation,
+  useCoreStatusQuery,
+  useCoreSyncMutation,
   useRefreshCatalogsMutation,
   useSaveSettingsMutation,
   useSecretsQuery,
@@ -132,6 +136,7 @@ export function SettingsPanel({ providers }: { providers: { name: string; label:
             <TabsTrigger value="tiers">Tiers</TabsTrigger>
             <TabsTrigger value="budget">Budget</TabsTrigger>
             <TabsTrigger value="storage">Storage</TabsTrigger>
+            <TabsTrigger value="core">Core</TabsTrigger>
           </TabsList>
 
           <TabsContent value="keys" className="space-y-4">
@@ -343,6 +348,10 @@ export function SettingsPanel({ providers }: { providers: { name: string; label:
               </CardContent>
             </Card>
           </TabsContent>
+
+          <TabsContent value="core" className="space-y-4">
+            <CoreConnection />
+          </TabsContent>
         </Tabs>
 
         <Separator className="my-4" />
@@ -360,3 +369,168 @@ export function SettingsPanel({ providers }: { providers: { name: string; label:
   )
 }
 
+
+/** zolai-core connection card: base URL, session key, status, provider sync. */
+function CoreConnection() {
+  const status = useCoreStatusQuery()
+  const providers = useCoreProvidersQuery(status.data?.core.reachable ?? false)
+  const saveCore = useCoreSettingsMutation()
+  const syncCore = useCoreSyncMutation()
+  const [baseUrl, setBaseUrl] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [savedNote, setSavedNote] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (status.data && !baseUrl) setBaseUrl(status.data.core.base_url || '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.data])
+
+  const core = status.data?.core
+  const registry = status.data?.registry
+
+  const save = () => {
+    const payload: { base_url?: string; api_key?: string } = {}
+    if (baseUrl.trim()) payload.base_url = baseUrl.trim()
+    if (apiKey.trim()) payload.api_key = apiKey.trim()
+    if (!Object.keys(payload).length) return
+    saveCore.mutate(payload, {
+      onSuccess: () => {
+        setApiKey('')
+        setSavedNote('Core connection saved.')
+      },
+    })
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">
+        zolai-core is the platform brain: provider settings (base URLs, models, tiers) come from its
+        admin surface, and curated voices/batches publish to its TTS registry
+        (tts_voices / tts_generations). The studio keeps its own run history either way.
+      </p>
+
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Badge variant={core?.reachable ? 'secondary' : 'destructive'}>
+          core {core?.reachable ? 'reachable' : 'offline'}
+        </Badge>
+        <Badge variant={core?.key_present ? 'secondary' : 'outline'}>
+          key {core?.key_present ? 'set' : 'not set'}
+        </Badge>
+        <Badge variant={registry?.ok ? 'secondary' : 'outline'}>
+          registry {registry?.ok ? `${registry.voices?.total ?? 0} voices` : 'unavailable'}
+        </Badge>
+        {Object.keys(status.data?.overrides ?? {}).length > 0 && (
+          <Badge variant="default">{Object.keys(status.data?.overrides ?? {}).length} override(s) synced</Badge>
+        )}
+      </div>
+
+      <Field>
+        <FieldLabel htmlFor="core-base-url">
+          <span className="flex items-center gap-2">
+            <Link2 className="size-3.5" /> API base URL
+          </span>
+        </FieldLabel>
+        <Input
+          id="core-base-url"
+          value={baseUrl}
+          onChange={(event) => setBaseUrl(event.target.value)}
+          placeholder="http://127.0.0.1:8000"
+        />
+        <FieldDescription>ZOLAI_API_BASE — where zolai-core's FastAPI app listens.</FieldDescription>
+      </Field>
+
+      <Field>
+        <FieldLabel htmlFor="core-api-key">Platform API key</FieldLabel>
+        <div className="flex gap-2">
+          <Input
+            id="core-api-key"
+            type="password"
+            autoComplete="off"
+            placeholder={core?.key_present ? 'Present — type to replace' : 'ZOLAI_API_KEY (member scope)'}
+            value={apiKey}
+            onChange={(event) => setApiKey(event.target.value)}
+          />
+          <Button onClick={save} disabled={saveCore.isPending || (!baseUrl.trim() && !apiKey.trim())}>
+            {saveCore.isPending ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
+        <FieldDescription>
+          Write-only session secret (member scope for the TTS registry, settings:read for provider
+          sync). Never persisted to disk; clearing the session or restarting wipes it.
+        </FieldDescription>
+      </Field>
+
+      <Separator />
+
+      <Field>
+        <FieldLabel>Provider settings sync</FieldLabel>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => syncCore.mutate()}
+            disabled={syncCore.isPending || !core?.reachable}
+          >
+            <RefreshCw className={syncCore.isPending ? 'size-4 animate-spin' : 'size-4'} />
+            Pull from core
+          </Button>
+          {syncCore.data && (
+            <FieldDescription>
+              synced: {Object.entries(syncCore.data.overrides)
+                .map(([name, entry]) => `${name}(${Object.keys(entry).join(',')})`)
+                .join(' · ') || 'no overrides'}
+            </FieldDescription>
+          )}
+        </div>
+        <FieldDescription>
+          Reads /api/v1/admin/ai-providers (masked) so Gemini/OpenRouter base URLs, selected models and
+          tiers match what admins set in core. Precedence: CLI &gt; config &gt; env &gt; core &gt; defaults.
+        </FieldDescription>
+      </Field>
+
+      {providers.data?.providers?.length ? (
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="text-muted-foreground text-left">
+              <th className="py-1 pr-2 font-medium">Provider</th>
+              <th className="py-1 pr-2 font-medium">Core row</th>
+              <th className="py-1 pr-2 font-medium">Model</th>
+              <th className="py-1 font-medium">Tier</th>
+            </tr>
+          </thead>
+          <tbody>
+            {providers.data.providers.map((row) => (
+              <tr key={row.provider} className="border-t">
+                <td className="py-1 pr-2 font-medium">{row.provider}</td>
+                <td className="py-1 pr-2 font-mono">
+                  {row.core_managed ? row.catalog_id : <span className="text-muted-foreground">local-only</span>}
+                </td>
+                <td className="py-1 pr-2 font-mono">{row.selected_model || '—'}</td>
+                <td className="py-1">{row.tier || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+
+      <Field>
+        <FieldLabel>Shared registry store</FieldLabel>
+        <p className="font-mono text-xs text-muted-foreground">{registry?.path ?? 'none (ZOLAI_DB_PATH unset)'}</p>
+        {registry?.ok ? (
+          <FieldDescription>
+            voices: {registry.voices?.total ?? 0} ({registry.voices?.verified ?? 0} verified) ·
+            generations: {registry.generations?.total ?? 0} ({registry.generations?.batches ?? 0} batches)
+          </FieldDescription>
+        ) : (
+          <FieldDescription>{registry?.error ?? 'unavailable'}</FieldDescription>
+        )}
+      </Field>
+
+      {savedNote && <span className="block text-sm text-muted-foreground">{savedNote}</span>}
+      {(saveCore.isError || syncCore.isError) && (
+        <span className="block text-sm text-destructive">
+          {((saveCore.error ?? syncCore.error) as Error)?.message}
+        </span>
+      )}
+    </div>
+  )
+}

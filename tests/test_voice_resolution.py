@@ -189,3 +189,98 @@ class TestFailLoud:
         monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
         with pytest.raises(VoiceLookupError, match="unreachable"):
             resolve_voice("seed-voice-1", api_base="http://api.test", db_path="/nonexistent.db")
+
+
+class TestCoreAuthHeader:
+    """The core TTS registry is member-gated: X-API-Key rides when present."""
+
+    def test_key_sent_with_lookup(self, monkeypatch: pytest.MonkeyPatch, voice_db: Path) -> None:
+        import json as _json
+
+        from zolai_tts import secrets
+
+        seen: list = []
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self) -> bytes:
+                return _json.dumps(
+                    {
+                        "voice_key": "seed-voice-1",
+                        "provider": "openrouter",
+                        "provider_voice_id": "heygen-default-1",
+                        "is_active": True,
+                        "legal_status": "verified",
+                    }
+                ).encode()
+
+        def opener(request, timeout=None):  # noqa: ANN001
+            seen.append(request)
+            return Resp()
+
+        import urllib.request
+
+        monkeypatch.setattr(urllib.request, "urlopen", opener)
+        secrets.set_secret("ZOLAI_API_KEY", "zk-test-secret")
+        try:
+            voice = resolve_voice("seed-voice-1", api_base="http://api.test")
+        finally:
+            secrets.clear()
+        assert voice.source == "api"
+        assert seen[0].get_header("X-api-key") == "zk-test-secret"
+
+    def test_no_key_header_when_unset(
+        self, monkeypatch: pytest.MonkeyPatch, voice_db: Path
+    ) -> None:
+        import json as _json
+        import urllib.request
+
+        from zolai_tts import secrets
+
+        seen: list = []
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self) -> bytes:
+                return _json.dumps(
+                    {
+                        "voice_key": "k",
+                        "provider": "piper",
+                        "provider_voice_id": "p",
+                        "is_active": True,
+                        "legal_status": "unverified",
+                    }
+                ).encode()
+
+        def opener(request, timeout=None):  # noqa: ANN001
+            seen.append(request)
+            return Resp()
+
+        monkeypatch.setattr(urllib.request, "urlopen", opener)
+        secrets.clear()
+        resolve_voice("k", api_base="http://api.test")
+        assert seen[0].get_header("X-api-key") is None
+
+    def test_401_fails_loud_without_store_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, voice_db: Path
+    ) -> None:
+        """Auth failures are not transport failures: never resolve to a stale row."""
+        import urllib.error
+        import urllib.request
+
+        def opener(request, timeout=None):  # noqa: ANN001
+            raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, None)
+
+        monkeypatch.setattr(urllib.request, "urlopen", opener)
+        with pytest.raises(VoiceLookupError, match="rejected"):
+            resolve_voice("seed-voice-1", api_base="http://api.test", db_path=str(voice_db))

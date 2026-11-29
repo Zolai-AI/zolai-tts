@@ -225,28 +225,94 @@ class CoreClient:
                 }
         return None
 
+    # --------------------------------------------------------- lexicon / data
 
-def sync_provider_overrides(client: CoreClient | None = None) -> dict[str, dict[str, Any]]:
-    """Fetch core's ai-provider rows once, map them onto the TTS providers.
+    def lexicon_search(
+        self,
+        q: str,
+        *,
+        limit: int = 20,
+        cursor: str | None = None,
+        source_language: str | None = None,
+        target_language: str | None = None,
+    ) -> dict[str, Any]:
+        """Search the core bilingual lexicon (cursor-paginated)."""
+        params: dict[str, Any] = {"q": q, "limit": max(1, min(limit, 50))}
+        if cursor:
+            params["cursor"] = cursor
+        if source_language:
+            params["source_language"] = source_language
+        if target_language:
+            params["target_language"] = target_language
+        return self._request("GET", "/api/v1/lexicon/search", params=params)
 
-    Returns ``{tts_provider: {base_url?, model?, enabled?}}`` containing only
-    keys the admin surface actually sets. On any failure the caller keeps the
-    env/defaults layer — core being down must never break synthesis.
+    def lexicon_word(self, word: str) -> dict[str, Any]:
+        """Exact word lookup in the core bilingual lexicon."""
+        encoded = urllib.parse.quote(word.strip(), safe="")
+        return self._request("GET", f"/api/v1/lexicon/{encoded}")
+
+    def lexicon_index(self) -> dict[str, Any]:
+        """Discovery: what the core lexicon serves."""
+        return self._request("GET", "/api/v1/lexicon")
+
+    def list_sentences(
+        self,
+        *,
+        q: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch sentences from core for TTS practice.
+
+        Tries the core TTS data endpoint first; falls back to a lexicon
+        search that surfaces example-like entries. Best-effort so the
+        playground still works when core has no sentence API.
+        """
+        params: dict[str, Any] = {"limit": max(1, min(limit, 50)), "offset": max(0, offset)}
+        if q:
+            params["q"] = q
+        if language:
+            params["language"] = language
+        try:
+            return self._request("GET", "/api/v1/tts/sentences", params=params)
+        except CoreError:
+            if q:
+                try:
+                    res = self.lexicon_search(q, limit=limit)
+                    items = []
+                    for row in res.get("items") or []:
+                        headword = str(row.get("headword") or row.get("word") or "").strip()
+                        definition = str(
+                            row.get("definition") or row.get("gloss") or row.get("english") or ""
+                        ).strip()
+                        if headword:
+                            items.append(
+                                {
+                                    "id": str(row.get("id") or headword),
+                                    "text": headword,
+                                    "translation": definition,
+                                    "source": "lexicon",
+                                    "language": row.get("source_language") or language or "zom",
+                                }
+                            )
+                    return {"items": items, "count": len(items), "source": "lexicon_fallback"}
+                except CoreError:
+                    pass
+            return {"items": [], "count": 0, "source": "unavailable"}
+
+
+def overrides_from_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Map core ai-provider rows onto TTS provider override entries.
+
+    Shared by the strict API endpoint (which must 502 when core is offline, not
+    pretend "nothing to sync") and the best-effort startup sync.
     """
-    client = client or CoreClient()
+    by_id = {str(r.get("catalog_id") or "").strip().lower(): r for r in rows if isinstance(r, dict)}
     overrides: dict[str, dict[str, Any]] = {}
-    try:
-        payload = client.list_ai_providers()
-    except (CoreError, OSError, ValueError):
-        return overrides
-    rows = {
-        str(r.get("catalog_id") or "").strip().lower(): r
-        for r in payload.get("items") or []
-        if isinstance(r, dict)
-    }
     for tts_provider, aliases in _CORE_PROVIDER_ALIASES.items():
         for alias in aliases:
-            row = rows.get(alias)
+            row = by_id.get(alias)
             if row is None:
                 continue
             entry: dict[str, Any] = {}
@@ -265,3 +331,18 @@ def sync_provider_overrides(client: CoreClient | None = None) -> dict[str, dict[
                 overrides[tts_provider] = entry
             break
     return overrides
+
+
+def sync_provider_overrides(client: CoreClient | None = None) -> dict[str, dict[str, Any]]:
+    """Fetch core's ai-provider rows once, map them onto the TTS providers.
+
+    Best-effort: on any failure the caller keeps the env/defaults layer — core
+    being down must never break synthesis. Returns ``{tts_provider: {base_url?,
+    model?, enabled?, tier?}}`` containing only keys the admin surface sets.
+    """
+    client = client or CoreClient()
+    try:
+        payload = client.list_ai_providers()
+    except (CoreError, OSError, ValueError):
+        return {}
+    return overrides_from_rows(payload.get("items") or [])

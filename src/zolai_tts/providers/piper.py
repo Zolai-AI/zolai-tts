@@ -33,6 +33,14 @@ from zolai_tts.inference.base import (
     VoiceNotFoundError,
     register_provider,
 )
+from zolai_tts.providers._worker import (
+    JsonWorker,
+    ProbeCache,
+    WorkerError,
+    WorkerPool,
+    env_flag,
+    env_float,
+)
 from zolai_tts.voices import piper_voices_dir
 
 _INSTALL_HINT = (
@@ -104,6 +112,63 @@ with wave.open(payload["out"], "wb") as wav:
         )
 
 
+# ---------------------------------------------------------------------------
+# Warm worker + cached probe (see providers/_worker.py)
+# ---------------------------------------------------------------------------
+
+_WORKER_SCRIPT = str(Path(__file__).with_name("piper_worker.py"))
+_worker_pool = WorkerPool()
+_probe_cache = ProbeCache()
+
+
+def _venv_runtime_ok(python: str) -> bool:
+    """Cached ``import piper`` probe so the check is not paid per synthesis."""
+
+    def probe() -> bool:
+        try:
+            proc = subprocess.run(
+                [python, "-c", "import piper"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        except Exception:  # noqa: BLE001
+            return False
+        return proc.returncode == 0
+
+    return _probe_cache.check(python, env_float("ZOLAI_TTS_PIPER_PROBE_TTL", 600.0), probe)
+
+
+def _piper_worker(python: str) -> JsonWorker:
+    # "-P": do not prepend the script dir to sys.path, or our own
+        # providers/piper.py would shadow the real piper package.
+        return _worker_pool.get(
+            python,
+            lambda: JsonWorker([python, "-P", _WORKER_SCRIPT], label="Piper worker"),
+        )
+
+
+def _synthesize_via_worker(
+    python: str,
+    text: str,
+    voice_path: str,
+    output_path: str,
+    params: dict[str, object] | None = None,
+) -> dict[str, object]:
+    payload = {"text": text, "voice": voice_path, "out": output_path, "params": params or {}}
+    try:
+        return _piper_worker(python).run(payload, env_float("ZOLAI_TTS_PIPER_TIMEOUT", 300.0))
+    except WorkerError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+
+def stop_piper_workers() -> None:
+    """Terminate every warm Piper worker (shutdown hook + tests)."""
+    _probe_cache.clear()
+    _worker_pool.stop_all()
+
+
 class PiperProvider:
     """Synthesis through a locally installed Piper voice model."""
 
@@ -116,6 +181,7 @@ class PiperProvider:
         load_voice: Callable[[str], Any] | None = None,
         bridge_mode: str = "auto",
         tone: str = "off",
+        params: dict[str, Any] | None = None,
     ) -> None:
         if bridge_mode not in ("auto", "on", "off"):
             raise ValueError("bridge_mode must be 'auto', 'on' or 'off'")
@@ -124,6 +190,9 @@ class PiperProvider:
         self.language = language
         self.bridge_mode = bridge_mode
         self.tone = tone
+        # Piper synthesis knobs (length_scale/noise_scale/noise_w_scale/volume/
+        # speaker_id). Playground style presets map onto these.
+        self.params = dict(params or {})
         self._load_voice = load_voice
 
     @staticmethod
@@ -199,44 +268,80 @@ class PiperProvider:
     # Backward-compatible alias used by older tests/callers.
     _resolve_voice = resolve_voice
 
-    def synthesize(self, text: str, voice: str | Path, output_path: str | Path) -> SynthesisResult:
+    def _synthesize_in_process(
+        self, loaded: Any, text: str, out: Path, params: dict[str, Any]
+    ) -> None:
+        """Synthesize with an already-loaded PiperVoice, applying style params."""
+        if params:
+            try:
+                from piper import SynthesisConfig  # type: ignore[import-not-found]
+
+                with wave.open(str(out), "wb") as wav_file:
+                    loaded.synthesize_wav(text, wav_file, syn_config=SynthesisConfig(**params))
+                return
+            except Exception:  # noqa: BLE001 - fall back to defaults
+                pass
+        with wave.open(str(out), "wb") as wav_file:
+            loaded.synthesize_wav(text, wav_file)
+
+    def synthesize(
+        self, text: str, voice: str | Path, output_path: str | Path, **kwargs: Any
+    ) -> SynthesisResult:
         voice_path = self.resolve_voice(voice)
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         synth_text, bridge_meta = self._prepare(text, voice_path)
+        params = {**self.params, **{k: v for k, v in kwargs.items() if v is not None}}
+        info: dict[str, Any] = {}
 
         # Prefer in-process piper when available or when a custom loader is injected.
         if self._load_voice is not None or _piper_available_in_current_python():
             load_voice = _require_voice(self._load_voice)
             loaded = load_voice(str(voice_path))
-            with wave.open(str(out), "wb") as wav_file:
-                loaded.synthesize_wav(synth_text, wav_file)
+            self._synthesize_in_process(loaded, synth_text, out, params)
+            runtime_mode = "in-process"
         else:
             py = _piper_venv_python()
             if not py:
                 raise MissingBackendError(_INSTALL_HINT)
-            # Verify piper is installed in that venv; give a clear error if not.
-            check = subprocess.run(
-                [py, "-c", "import piper"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=20,
-            )
-            if check.returncode != 0:
+            if not _venv_runtime_ok(py):
                 raise MissingBackendError(
                     _INSTALL_HINT
                     + f" Configured Piper Python: {py}. "
                     + "But piper-tts is not installed there. Run: `zolai-tts setup piper`."
                 )
-            _synthesize_via_subprocess(py, synth_text, str(voice_path), str(out))
+            info: dict[str, Any] = {}
+            use_worker = env_flag("ZOLAI_TTS_PIPER_WORKER", True)
+            if use_worker:
+                try:
+                    info = _synthesize_via_worker(
+                        py, synth_text, str(voice_path), str(out), params
+                    )
+                    runtime_mode = f"worker:{py}"
+                except (RuntimeError, WorkerError):
+                    _synthesize_via_subprocess(py, synth_text, str(voice_path), str(out))
+                    runtime_mode = f"subprocess:{py}"
+            else:
+                _synthesize_via_subprocess(py, synth_text, str(voice_path), str(out))
+                runtime_mode = f"subprocess:{py}"
+
+        duration = None
+        rate = int(info.get("sample_rate") or 0) if info else 0
+        samples = int(info.get("samples") or 0) if info else 0
+        if rate and samples:
+            duration = samples / rate
 
         return SynthesisResult(
             out_path=out,
             provider=self.name,
             voice=str(voice),
-            duration_seconds=None,
-            metadata=bridge_meta,
+            duration_seconds=duration,
+            metadata={
+                **bridge_meta,
+                "runtime": runtime_mode,
+                "synthesis_seconds": info.get("seconds"),
+                "params": params or {},
+            },
         )
 
 

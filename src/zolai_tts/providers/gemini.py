@@ -79,7 +79,8 @@ def build_batch_interaction_request(
 
 
 def _client() -> Any:
-    """Create a Gemini client at call time only."""
+    """Create (or reuse) a Gemini client; connection pools are per key+version."""
+    from zolai_tts.providers._http_cache import get_client
     from zolai_tts.secrets import get_secret
 
     key = get_secret("ZOLAI_TTS_GEMINI_API_KEY") or get_secret("GEMINI_API_KEY")
@@ -88,9 +89,13 @@ def _client() -> Any:
             "Gemini requires an API key. Set ZOLAI_TTS_GEMINI_API_KEY or "
             "GEMINI_API_KEY in the environment; never commit a key."
         )
-    from google import genai
 
-    return genai.Client(api_key=key, http_options={"api_version": GEMINI_API_VERSION})
+    def factory() -> Any:
+        from google import genai
+
+        return genai.Client(api_key=key, http_options={"api_version": GEMINI_API_VERSION})
+
+    return get_client("gemini", GEMINI_API_VERSION, key, factory)
 
 
 def _redact_key_values(message: str) -> str:
@@ -110,18 +115,35 @@ class GeminiProvider:
 
     name = "gemini"
 
-    def __init__(self, *, language: str = "zolai", model: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        language: str = "zolai",
+        model: str | None = None,
+        style: str | None = None,
+        tags: list[str] | None = None,
+    ) -> None:
         if language not in GEMINI_LANGUAGES:
             accepted = ", ".join(sorted(GEMINI_LANGUAGES))
             raise ValueError(f"Unsupported Gemini language {language!r}. Accepted: {accepted}.")
         self.language = language
         self.model = model
+        self.style = style
+        self.tags = tags
 
     def synthesize(self, text: str, voice: str, out_path: Path) -> SynthesisResult:
         """Synthesize audio through the Gemini Interactions API."""
         request = build_interaction_request(
             text, voice=voice, language=self.language, model=self.model
         )
+        # Apply style (free-form style string for speech_metadata.style)
+        if self.style:
+            request["speech_metadata"] = {"style": self.style}
+        # Apply tags as <tag> markers in the text (Gemini-only verification)
+        if self.tags:
+            tagged = " ".join(f"<{tag}>" for tag in self.tags)
+            cell = request["input"][0]["content"][0]
+            cell["text"] = f"{tagged} {cell['text']}"
         if self.language in GEMINI_ZOLAI_LANGUAGES:
             warnings.warn(_ZOLAI_WARNING, UserWarning, stacklevel=2)
         client = _client()
@@ -151,6 +173,8 @@ class GeminiProvider:
                 "model": request["model"],
                 "api_version": GEMINI_API_VERSION,
                 "experimental": str(self.language in GEMINI_ZOLAI_LANGUAGES),
+                "style": self.style,
+                "tags": self.tags,
             },
         )
 

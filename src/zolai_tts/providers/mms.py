@@ -24,6 +24,14 @@ from pathlib import Path
 from typing import Any
 
 from zolai_tts.inference.base import ProviderError, SynthesisResult, register_provider
+from zolai_tts.providers._worker import (
+    JsonWorker,
+    ProbeCache,
+    WorkerError,
+    WorkerPool,
+    env_flag,
+    env_float,
+)
 
 DEFAULT_MMS_MODEL = "facebook/mms-tts-ctd"
 # Common short aliases users may pass as --voice / --model.
@@ -155,6 +163,73 @@ def _synthesize_via_subprocess(
         return {}
 
 
+# ---------------------------------------------------------------------------
+# Availability probe cache + persistent warm worker (shared _worker layer)
+# ---------------------------------------------------------------------------
+
+_PROBE_TTL_S = env_float("ZOLAI_TTS_MMS_PROBE_TTL", 600.0)
+_probe_cache = ProbeCache()
+_WORKER_SCRIPT = str(Path(__file__).with_name("mms_worker.py"))
+_worker_pool = WorkerPool()
+
+
+def _venv_runtime_ok(python: str) -> bool:
+    """Cached ``import torch, transformers`` probe for the MMS venv.
+
+    The probe alone costs ~16 s on a small CPU box, so it must not run on every
+    synthesis call; results are cached for ``ZOLAI_TTS_MMS_PROBE_TTL`` seconds.
+    """
+
+    def probe() -> bool:
+        try:
+            proc = subprocess.run(
+                [python, "-c", "import torch, transformers"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=180,
+            )
+        except Exception:  # noqa: BLE001
+            return False
+        return proc.returncode == 0
+
+    return _probe_cache.check(python, _PROBE_TTL_S, probe)
+
+
+def _mms_worker(python: str) -> JsonWorker:
+    return _worker_pool.get(
+        python,
+        lambda: JsonWorker(
+            [python, "-P", _WORKER_SCRIPT],
+            label="MMS worker",
+            env_extra={"TOKENIZERS_PARALLELISM": "false"},
+        ),
+    )
+
+
+def _synthesize_via_worker(
+    python: str, text: str, model_id: str, output_path: str, device: str | None = None
+) -> dict[str, Any]:
+    timeout = env_float("ZOLAI_TTS_MMS_TIMEOUT", 900.0)
+    payload = {
+        "text": text,
+        "model": model_id,
+        "out": output_path,
+        "device": device,
+        "threads": int(os.getenv("ZOLAI_TTS_MMS_THREADS", "0") or 0),
+    }
+    try:
+        return _mms_worker(python).run(payload, timeout)
+    except WorkerError as exc:
+        raise ProviderError(str(exc)) from exc
+
+
+def stop_mms_workers() -> None:
+    """Terminate every warm MMS worker (shutdown hook + tests)."""
+    _probe_cache.clear()
+    _worker_pool.stop_all()
+
+
 def _require_mms_runtime() -> tuple[Any, Any]:
     try:
         import torch  # type: ignore
@@ -198,6 +273,8 @@ def _write_wav(path: Path, waveform: Any, sample_rate: int) -> None:
 class MMSProvider:
     """Local Meta MMS TTS via Hugging Face transformers VITS models."""
 
+    name = "mms"
+
     def __init__(
         self,
         *,
@@ -220,17 +297,7 @@ class MMSProvider:
         py = _mms_venv_python()
         if not py:
             return False
-        try:
-            proc = subprocess.run(
-                [py, "-c", "import torch, transformers"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=180,
-            )
-        except Exception:  # noqa: BLE001
-            return False
-        return proc.returncode == 0
+        return _venv_runtime_ok(py)
 
     def _resolve_device(self, torch_mod: Any) -> str:
         if self._device:
@@ -273,20 +340,21 @@ class MMSProvider:
         py = _mms_venv_python()
         if not py:
             raise ProviderError(_INSTALL_HINT + " No MMS venv found. Run: `zolai-tts setup mms`.")
-        check = subprocess.run(
-            [py, "-c", "import torch, transformers"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=180,
-        )
-        if check.returncode != 0:
+        if not _venv_runtime_ok(py):
             raise ProviderError(
                 _INSTALL_HINT
                 + f" Configured MMS Python: {py}, but torch/transformers are not installed there. "
                 + "Run: `zolai-tts setup mms`."
             )
-        info = _synthesize_via_subprocess(py, text, model_id, str(path), self._device)
+        warm = env_flag("ZOLAI_TTS_MMS_WORKER", True)
+        info: dict[str, Any] = {}
+        if warm:
+            try:
+                info = _synthesize_via_worker(py, text, model_id, str(path), self._device)
+            except ProviderError:
+                info = _synthesize_via_subprocess(py, text, model_id, str(path), self._device)
+        else:
+            info = _synthesize_via_subprocess(py, text, model_id, str(path), self._device)
         sample_rate = int(info.get("sample_rate") or 16000)
         samples = int(info.get("samples") or 0)
         return SynthesisResult(
@@ -299,7 +367,10 @@ class MMSProvider:
                 "model": model_id,
                 "sample_rate": sample_rate,
                 "device": str(info.get("device") or self._device or "cpu"),
-                "runtime": f"subprocess:{py}",
+                "runtime": (
+                    f"worker:{py}" if info.get("seconds") is not None else f"subprocess:{py}"
+                ),
+                "synthesis_seconds": info.get("seconds"),
                 "language_hint": "ctd" if model_id.endswith("-ctd") else "",
             },
         )

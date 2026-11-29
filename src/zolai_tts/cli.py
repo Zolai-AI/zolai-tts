@@ -447,9 +447,11 @@ def _setup_python(args: argparse.Namespace) -> int:
     if not uv:
         _print("uv not found. Install uv first: https://docs.astral.sh/uv/", err=True)
         return 2
-    cmd = [uv, "sync", "--extra", "dev", "--extra", "serve"]
+    # The studio's server deps live in the `ui` extra (FastAPI/uvicorn/sqlmodel);
+    # `storage` + `postgres` are optional and auto-detected at runtime.
+    cmd = [uv, "sync", "--extra", "dev", "--extra", "ui"]
     if getattr(args, "no_dev", False):
-        cmd = [uv, "sync", "--extra", "serve"]
+        cmd = [uv, "sync", "--extra", "ui"]
     _print(f"Running: {' '.join(cmd)}")
     proc = subprocess.run(cmd, cwd=runtime.repo_root(), check=False)
     return 0 if proc.returncode == 0 else proc.returncode
@@ -656,6 +658,50 @@ def _setup_mms(args: argparse.Namespace) -> int:
     return 0
 
 
+def _setup_core(args: argparse.Namespace) -> int:
+    """Wire the studio to zolai-core: registry tables in the shared store +
+    connectivity report. Missing core is a warning, never a hard failure."""
+    from .core_client import CoreClient, CoreError, sync_provider_overrides
+    from .registry import default_registry_db, ensure_tables, registry_summary
+
+    client = CoreClient()
+    try:
+        health = client.health()
+        _print(f"core reachable: {client.base_url} (version: {health.get('version', 'n/a')})")
+    except CoreError as exc:
+        _print(f"core not reachable: {exc}")
+        _print(
+            "  (fine — start zolai-core or set ZOLAI_API_BASE; registry writes use the shared DB)"
+        )
+        health = None
+
+    db_path = default_registry_db()
+    if not db_path:
+        _print("no shared SQLite store resolvable — set ZOLAI_DB_PATH for direct registry writes")
+    else:
+        ensure_tables(db_path)
+        summary = registry_summary(db_path)
+        voices = summary.get("voices", {})
+        gens = summary.get("generations", {})
+        _print(
+            f"registry tables ready: {db_path} "
+            f"(voices={voices.get('total', 0)}, generations={gens.get('total', 0)})"
+        )
+
+    try:
+        overrides = sync_provider_overrides(client)
+        if overrides:
+            _print(
+                f"provider settings: {len(overrides)} override(s) available "
+                "(run: zolai-tts core sync)"
+            )
+        else:
+            _print("provider settings: none pulled (core offline or no matching rows)")
+    except CoreError:
+        pass
+    return 0
+
+
 def _setup_env(args: argparse.Namespace) -> int:
     return cmd_env(
         argparse.Namespace(env_action="init", path=".env", force=getattr(args, "force", False))
@@ -682,7 +728,7 @@ def _setup_db(_args: argparse.Namespace) -> int:
     return 0
 
 
-_SETUP_TARGETS = ("all", "python", "web", "piper", "mms", "env", "db")
+_SETUP_TARGETS = ("all", "python", "web", "piper", "mms", "env", "db", "core")
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
@@ -705,6 +751,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return _setup_mms(args)
     if target == "db":
         return _setup_db(args)
+    if target == "core":
+        return _setup_core(args)
 
     # all
     steps = [
@@ -713,6 +761,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         ("web", _setup_web),
         ("piper", _setup_piper),
         ("db", _setup_db),
+        ("core", _setup_core),
     ]
     # `mms` is deliberately NOT in `all`: it pulls the ~1 GB torch/transformers
     # stack. Opt in with `zolai-tts setup mms`.
@@ -1033,12 +1082,20 @@ def cmd_core(args: argparse.Namespace) -> int:
         registry = status["registry"]
         _print(
             "tts registry (API): "
-            + (f"ok ({registry['count']} voices)" if registry["ok"] else f"error: {registry['error']}")
+            + (
+                f"ok ({registry['count']} voices)"
+                if registry["ok"]
+                else f"error: {registry['error']}"
+            )
         )
         providers = status["providers"]
         _print(
             "ai providers: "
-            + (f"ok ({providers['count']} rows)" if providers["ok"] else f"error: {providers['error']}")
+            + (
+                f"ok ({providers['count']} rows)"
+                if providers["ok"]
+                else f"error: {providers['error']}"
+            )
         )
         db_path = default_registry_db()
         if db_path:
@@ -1047,7 +1104,8 @@ def cmd_core(args: argparse.Namespace) -> int:
                 _print(f"local registry store: {db_path}")
                 if summary.get("ok"):
                     _print(
-                        f"  voices: {summary['voices']['total']} ({summary['voices']['verified']} verified) "
+                        f"  voices: {summary['voices']['total']} "
+                        f"({summary['voices']['verified']} verified) "
                         f"| generations: {summary['generations']['total']} "
                         f"({summary['generations']['batches']} batches)"
                     )
@@ -1107,7 +1165,10 @@ def cmd_core(args: argparse.Namespace) -> int:
     if action == "init":
         db_path = args.db_path or default_registry_db()
         if not db_path:
-            _print("No registry store resolved (set ZOLAI_DB_PATH or run the studio once).", err=True)
+            _print(
+                "No registry store resolved (set ZOLAI_DB_PATH or run the studio once).",
+                err=True,
+            )
             return 2
         ensure_tables(db_path)
         _print(f"Registry tables ready: {db_path}")
@@ -1225,6 +1286,31 @@ def _menu_actions() -> list[tuple[str, str, Callable[[], int]]]:
             lambda: cmd_setup(
                 argparse.Namespace(
                     setup_target="db", force=False, python=None, no_dev=False, no_build=False
+                )
+            ),
+        ),
+        (
+            "zolai-core status (connectivity + registry + providers)",
+            "core status",
+            lambda: cmd_core(
+                argparse.Namespace(
+                    core_action="status", base_url=None, db_path=None, voice_key=None,
+                    provider=None, provider_voice_id=None, style=None,
+                    legal_status=None, legal_notes=None, manifest=None,
+                )
+            ),
+        ),
+        (
+            "zolai-core sync (pull provider settings)",
+            "core sync",
+            lambda: cmd_core(argparse.Namespace(core_action="sync", base_url=None)),
+        ),
+        (
+            "Setup core link (registry tables + connectivity)",
+            "setup core",
+            lambda: cmd_setup(
+                argparse.Namespace(
+                    setup_target="core", force=False, python=None, no_dev=False, no_build=False
                 )
             ),
         ),
@@ -1440,7 +1526,7 @@ def build_parser() -> argparse.ArgumentParser:
         "setup_target",
         nargs="?",
         default="all",
-        choices=["all", "python", "web", "piper", "mms", "env", "db"],
+        choices=["all", "python", "web", "piper", "mms", "env", "db", "core"],
         help="Component to set up (default: all; mms is opt-in, it is ~1 GB)",
     )
     setup.add_argument(
@@ -1495,6 +1581,53 @@ def build_parser() -> argparse.ArgumentParser:
     db_copy = db_sub.add_parser("storage-copy", help="Upload local objects to R2")
     db_copy.add_argument("--root", default=None, help="Local object root (default: store/objects)")
     db_copy.set_defaults(func=cmd_db)
+
+    core_cmd = sub.add_parser(
+        "core",
+        help="zolai-core integration: status, sync, voices, providers, register, publish, init",
+    )
+    core_sub = core_cmd.add_subparsers(dest="core_action", required=True)
+    core_parent = argparse.ArgumentParser(add_help=False)
+    core_parent.add_argument(
+        "--base-url", default=None, help="Override ZOLAI_API_BASE for this call"
+    )
+    core_sub.add_parser(
+        "status", parents=[core_parent], help="Connectivity, registry and provider-settings status"
+    ).set_defaults(func=cmd_core)
+    core_sub.add_parser(
+        "sync", parents=[core_parent], help="Pull provider settings (base_url/model/tier) from core"
+    ).set_defaults(func=cmd_core)
+    core_sub.add_parser(
+        "voices", parents=[core_parent], help="List core TTS registry voices"
+    ).set_defaults(func=cmd_core)
+    core_sub.add_parser(
+        "providers", parents=[core_parent], help="List core ai-provider rows (masked)"
+    ).set_defaults(func=cmd_core)
+    core_init = core_sub.add_parser(
+        "init",
+        parents=[core_parent],
+        help="Create tts_voices/tts_generations in the shared store",
+    )
+    core_init.add_argument(
+        "--db-path", default=None, help="SQLite file (default: resolve from env/store)"
+    )
+    core_init.set_defaults(func=cmd_core)
+    core_register = core_sub.add_parser(
+        "register", parents=[core_parent], help="Register/update a voice in the registry"
+    )
+    core_register.add_argument("voice_key")
+    core_register.add_argument("--provider", required=True)
+    core_register.add_argument("--provider-voice-id", required=True)
+    core_register.add_argument("--style", default=None)
+    core_register.add_argument("--legal-status", default="unverified")
+    core_register.add_argument("--legal-notes", default=None)
+    core_register.set_defaults(func=cmd_core)
+    core_publish = core_sub.add_parser(
+        "publish", parents=[core_parent], help="Publish a batch manifest to the registry"
+    )
+    core_publish.add_argument("manifest", help="Path to a batch manifest JSON")
+    core_publish.add_argument("--provider-voice-id", default=None)
+    core_publish.set_defaults(func=cmd_core)
 
     check = sub.add_parser("check", help="Run ruff, mypy, pytest")
     check.set_defaults(func=cmd_check)

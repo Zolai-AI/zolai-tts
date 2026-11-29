@@ -3,6 +3,8 @@ import { api, queryKeys } from '@/lib/api'
 import type {
   BudgetLimits,
   Contribution,
+  PreviewRequest,
+  PreviewResponse,
   Review,
   SynthesizeRequest,
   SynthesizeResponse,
@@ -239,6 +241,120 @@ export function useDownloadPiperVoicesMutation(handlers?: {
         queryClient.invalidateQueries({ queryKey: queryKeys.meta }),
         queryClient.invalidateQueries({ queryKey: queryKeys.providers }),
       ])
+    },
+    onError: (error: Error) => handlers?.onError?.(error),
+  })
+}
+
+// ------------------------------------------------------------------ zolai-core
+
+/** Core connectivity + local registry + synced overrides (Settings panel). */
+export function useCoreStatusQuery() {
+  return useQuery({ queryKey: queryKeys.coreStatus, queryFn: api.coreStatus, staleTime: 15_000 })
+}
+
+/** Voices in the core TTS registry (API read path). */
+export function useCoreVoicesQuery(enabled = true) {
+  return useQuery({ queryKey: queryKeys.coreVoices, queryFn: api.coreVoices, enabled, staleTime: 30_000 })
+}
+
+export function useCoreGenerationsQuery(batchId = '', enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.coreGenerations(batchId),
+    queryFn: () => api.coreGenerations(batchId),
+    enabled,
+    staleTime: 30_000,
+  })
+}
+
+/** Core ai-provider rows joined to the TTS provider list (masked). */
+export function useCoreProvidersQuery(enabled = true) {
+  return useQuery({ queryKey: queryKeys.coreProviders, queryFn: api.coreProviders, enabled, staleTime: 30_000 })
+}
+
+/** Save core base URL / session API key. */
+export function useCoreSettingsMutation(handlers?: {
+  onSuccess?: () => void | Promise<void>
+  onError?: (error: Error) => void
+}) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: { base_url?: string; api_key?: string }) => api.coreSettings(payload),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.coreStatus })
+      await handlers?.onSuccess?.()
+    },
+    onError: (error: Error) => handlers?.onError?.(error),
+  })
+}
+
+/** Pull provider settings (base_url/model/tier) from core. */
+export function useCoreSyncMutation(handlers?: {
+  onSuccess?: (overrides: Record<string, Record<string, string | number | boolean>>) => void | Promise<void>
+  onError?: (error: Error) => void
+}) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.coreSync(),
+    onSuccess: async (data) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.coreStatus }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.providers }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.meta }),
+      ])
+      await handlers?.onSuccess?.(data.overrides)
+    },
+    onError: (error: Error) => handlers?.onError?.(error),
+  })
+}
+
+/* ---------------- Playground (ephemeral preview) ---------------- */
+
+/** Style presets + capabilities for one provider (or all when omitted). */
+export function useStylesQuery(provider?: string) {
+  return useQuery({
+    queryKey: queryKeys.styles(provider ?? ''),
+    queryFn: () => api.styles(provider),
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/**
+ * Ephemeral listen: synthesizes without creating a run, dataset row, or usage
+ * record. The server content-addresses the audio, so replaying an unchanged
+ * line is instant and only edited lines cost a new synthesis.
+ */
+export function usePreviewMutation() {
+  return useMutation<PreviewResponse, Error, PreviewRequest>({ mutationFn: api.preview })
+}
+
+/** Drop cached preview audio (all, or older than maxAgeSeconds). */
+export function useClearPreviewsMutation() {
+  return useMutation<{ ok: boolean; removed: number }, Error, number>({
+    mutationFn: (maxAgeSeconds) => api.clearPreviews(maxAgeSeconds ?? 0),
+  })
+}
+
+export function useAnalyzeTextMutation() {
+  return useMutation({
+    mutationFn: (payload: { text: string; language?: string }) => api.analyze(payload),
+  })
+}
+
+/** Register a voice in the shared core registry (direct DB write). */
+export function useRegisterVoiceMutation(handlers?: {
+  onSuccess?: () => void | Promise<void>
+  onError?: (error: Error) => void
+}) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: Parameters<typeof api.registerVoice>[0]) => api.registerVoice(payload),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.coreVoices }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.coreStatus }),
+      ])
+      await handlers?.onSuccess?.()
     },
     onError: (error: Error) => handlers?.onError?.(error),
   })

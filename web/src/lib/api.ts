@@ -1,5 +1,10 @@
 import type {
   BudgetLimits,
+  CoreGenerationsResponse,
+  CoreProvidersResponse,
+  CoreStatus,
+  CoreSyncResponse,
+  CoreVoicesResponse,
   HealthResponse,
   Catalog,
   Contribution,
@@ -15,6 +20,9 @@ import type {
   UsageResponse,
   PiperDownloadResult,
   PiperVoicesStatus,
+  PreviewRequest,
+  PreviewResponse,
+  StylesResponse,
 } from './types'
 
 export class ApiError extends Error {
@@ -62,6 +70,28 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  styles: (provider?: string) =>
+    request<StylesResponse>(
+      provider
+        ? `/api/styles?provider=${encodeURIComponent(provider)}`
+        : '/api/styles',
+    ),
+  preview: (payload: PreviewRequest) =>
+    request<PreviewResponse>('/api/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  clearPreviews: (maxAgeSeconds = 0) =>
+    request<{ ok: boolean; removed: number }>(
+      `/api/preview?max_age_seconds=${maxAgeSeconds}`,
+      { method: 'DELETE' },
+    ),
+  analyze: (payload: { text: string; language?: string }) =>
+    request<import('./types').AnalyzeResponse>('/api/analyze', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   runs: () => request<{ ok: true; runs: Run[] }>('/api/runs'),
   run: (id: string) => request<{ ok: true; run: Run; reviews: Review[] }>(`/api/runs/${id}`),
   recordings: () => request<{ ok: true; recordings: Recording[] }>('/api/recordings'),
@@ -120,6 +150,47 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // zolai-core integration (connectivity, registry, provider settings)
+  coreStatus: () => request<CoreStatus>('/api/core/status'),
+  coreVoices: () => request<CoreVoicesResponse>('/api/core/voices'),
+  coreGenerations: (batchId = '', limit = 50) =>
+    request<CoreGenerationsResponse>(
+      `/api/core/generations?limit=${limit}${batchId ? `&batch_id=${encodeURIComponent(batchId)}` : ''}`,
+    ),
+  coreProviders: () => request<CoreProvidersResponse>('/api/core/providers'),
+  coreSettings: (payload: { base_url?: string; api_key?: string }) =>
+    request<{ ok: true; changed: string[] }>('/api/core/settings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  coreSync: () =>
+    request<CoreSyncResponse>('/api/core/sync', { method: 'POST' }),
+  registerVoice: (payload: {
+    voice_key: string
+    provider: string
+    provider_voice_id: string
+    style_default?: string | null
+    legal_status?: string
+    legal_notes?: string | null
+  }) =>
+    request<{ ok: true; voice: Record<string, unknown> }>('/api/registry/voices', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logGenerations: (payload: {
+    voice_key: string
+    batch_id: string
+    model: string
+    items: { id?: string; sha256: string; style?: string | null }[]
+    source_ref?: string | null
+    api_version?: string | null
+    manifest_path?: string | null
+  }) =>
+    request<{ ok: true; batch_id: string; inserted: number; updated: number; errors: number }>(
+      '/api/registry/generations',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
 }
 
 export const queryKeys = {
@@ -135,6 +206,11 @@ export const queryKeys = {
   reviews: ['reviews'] as const,
   contributions: ['contributions'] as const,
   piperVoices: (all = false) => ['piper-voices', all] as const,
+  coreStatus: ['core-status'] as const,
+  coreVoices: ['core-voices'] as const,
+  coreGenerations: (batchId = '') => ['core-generations', batchId] as const,
+  coreProviders: ['core-providers'] as const,
+  styles: (provider = '') => ['styles', provider] as const,
 }
 
 /** Format helpers shared by the studio panels. */

@@ -143,7 +143,15 @@ def _upsert(
         placeholders = ", ".join("?" for _ in cols)
         insert_sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({placeholders})"  # noqa: S608
         cur = conn.execute(insert_sql, [values[c] for c in cols])
-        new_id = int(cur.lastrowid)
+        row_id = cur.lastrowid
+        if row_id is None:  # driver without lastrowid support: re-read the row
+            fetched = conn.execute(
+                f"SELECT id FROM {table} WHERE {where}", [values[c] for c in conflict_columns]
+            ).fetchone()
+            if fetched is None:
+                raise RegistryError(f"insert into {table} produced no row id")
+            row_id = fetched[0]
+        new_id = int(row_id)
         _audit(conn, table=table, row_id=new_id, field="bulk_upsert_insert", reason=AUDIT_USER)
         return new_id, False
     updates = {k: v for k, v in values.items() if k not in conflict_columns and k != "id"}
@@ -323,14 +331,18 @@ def publish_manifest(
         legal_status=legal_status,
         legal_notes=json.dumps(
             {
-                "manifest": manifest.get("input"),
+                "manifest": (
+                    manifest.get("manifest_path")
+                    or manifest.get("input_path")
+                    or manifest.get("input")
+                ),
                 "seed": manifest.get("seed"),
                 "production_guarantee": manifest.get("production_guarantee"),
             },
             ensure_ascii=False,
             sort_keys=True,
         )
-        if manifest.get("input") or manifest.get("seed") is not None
+        if manifest.get("input_path") or manifest.get("input") or manifest.get("seed") is not None
         else None,
     )
     manifest_path = manifest.get("manifest_path") or manifest.get("manifest")

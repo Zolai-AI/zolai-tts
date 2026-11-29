@@ -486,3 +486,139 @@ class TestLoadItems:
             resolve_voice(None, offline=True, db_path="/nonexistent.db")
         with pytest.raises(VoiceLookupError):
             resolve_voice("ghost", offline=True, db_path="/nonexistent.db")
+
+
+# ---------------------------------------------------------------------------
+# Core registry publish wiring (_maybe_sync_registry)
+# ---------------------------------------------------------------------------
+
+
+class TestCoreRegistrySync:
+    def _voice(self):
+        from zolai_tts.voice_lookup import Voice
+
+        return Voice(
+            voice_key="seed-voice-1",
+            provider="openrouter",
+            provider_voice_id="heygen-default-1",
+            style_default="narration",
+            is_active=True,
+            legal_status="unverified",
+            legal_notes=None,
+            source="sqlite",
+        )
+
+    def _summary(self, tmp_path: Path):
+        from zolai_tts.data.provenance import build_manifest, write_manifest
+
+        manifest = build_manifest(
+            batch_id="sync-batch",
+            seed=3,
+            provider="openrouter",
+            model="heygen/heygen-voice-1-turbo:free",
+            voice_key="seed-voice-1",
+            legal_status="unverified",
+            items=[
+                {
+                    "id": "a1",
+                    "text": SAMPLE_TEXT,
+                    "sha256": sha256_text(SAMPLE_TEXT),
+                    "tags": [],
+                    "style": None,
+                    "audio_path": "artifacts/a1.wav",
+                }
+            ],
+            input_path="s.jsonl",
+        )
+        mpath = write_manifest(tmp_path / "manifests" / "sync-batch.json", manifest)
+        return {
+            "mode": "live",
+            "provider": "openrouter",
+            "model": "heygen/heygen-voice-1-turbo:free",
+            "voice_key": "seed-voice-1",
+            "batch_id": "sync-batch",
+            "manifest": str(mpath),
+            "items": [{"id": "a1", "chunks": 1, "format": "wav", "audio": "artifacts/a1.wav"}],
+        }
+
+    def test_publish_writes_registry(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import sqlite3 as s3
+
+        from zolai_tts import registry
+        from zolai_tts.batch import _maybe_sync_registry
+
+        db = tmp_path / "core.db"
+        s3.connect(db).close()
+        registry.ensure_tables(db)
+        monkeypatch.setenv("ZOLAI_DB_PATH", str(db))
+        monkeypatch.delenv("ZOLAI_TTS_CORE_REGISTRY", raising=False)
+
+        summary = self._summary(tmp_path)
+        out = _maybe_sync_registry(summary, self._voice())
+        assert out is not None and out["registry"]["ok"] is True
+        assert out["registry"]["items"]["inserted"] == 1
+        conn = s3.connect(db)
+        try:
+            assert conn.execute("SELECT count(*) FROM tts_voices").fetchone()[0] == 1
+            assert conn.execute("SELECT count(*) FROM tts_generations").fetchone()[0] == 1
+        finally:
+            conn.close()
+
+    def test_publish_is_idempotent(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import sqlite3 as s3
+
+        from zolai_tts import registry
+        from zolai_tts.batch import _maybe_sync_registry
+
+        db = tmp_path / "core.db"
+        s3.connect(db).close()
+        registry.ensure_tables(db)
+        monkeypatch.setenv("ZOLAI_DB_PATH", str(db))
+        monkeypatch.delenv("ZOLAI_TTS_CORE_REGISTRY", raising=False)
+
+        summary = self._summary(tmp_path)
+        _maybe_sync_registry(summary, self._voice())
+        again = _maybe_sync_registry(self._summary(tmp_path), self._voice())
+        assert again["registry"]["items"]["updated"] == 1
+        conn = s3.connect(db)
+        try:
+            assert conn.execute("SELECT count(*) FROM tts_generations").fetchone()[0] == 1
+        finally:
+            conn.close()
+
+    def test_gate_off_skips(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from zolai_tts.batch import _maybe_sync_registry
+
+        monkeypatch.setenv("ZOLAI_DB_PATH", str(tmp_path / "core.db"))
+        monkeypatch.setenv("ZOLAI_TTS_CORE_REGISTRY", "0")
+        assert _maybe_sync_registry(self._summary(tmp_path), self._voice()) is None
+
+    def test_no_store_is_reported_not_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from zolai_tts.batch import _maybe_sync_registry
+
+        monkeypatch.delenv("ZOLAI_DB_PATH", raising=False)
+        monkeypatch.setenv("ZOLAI_TTS_DB_URL", f"sqlite:///{tmp_path}/ghost.db")
+        monkeypatch.delenv("ZOLAI_TTS_CORE_REGISTRY", raising=False)
+        summary = self._summary(tmp_path)
+        # Best-effort: returns None silently when gate is default (auto) and no
+        # store is resolvable; the batch still reports success.
+        assert _maybe_sync_registry(summary, self._voice()) is None
+
+    def test_publish_failure_never_kills_batch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from zolai_tts.batch import _maybe_sync_registry
+
+        db = tmp_path / "core.db"
+        sqlite3.connect(db).close()
+        # No ensure_tables → publish must fail softly with an error note.
+        monkeypatch.setenv("ZOLAI_DB_PATH", str(db))
+        monkeypatch.delenv("ZOLAI_TTS_CORE_REGISTRY", raising=False)
+        summary = self._summary(tmp_path)
+        out = _maybe_sync_registry(summary, self._voice())
+        assert out is not None
+        assert out["registry"]["ok"] is False
+        err = out["registry"]["error"]
+        assert "tts_voices" in err or "no such table" in err
