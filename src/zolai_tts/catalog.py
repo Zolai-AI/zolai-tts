@@ -34,6 +34,14 @@ FALLBACK_OPENROUTER_MODELS = (
 )
 FALLBACK_OPENROUTER_VOICES = ("alloy", "echo", "fable", "onyx", "nova", "shimmer")
 FALLBACK_OPENROUTER_FORMATS = ("mp3", "wav", "opus", "aac", "flac", "pcm")
+
+FALLBACK_MMS_MODELS = (
+    "facebook/mms-tts-ctd",
+    "facebook/mms-tts-eng",
+    "facebook/mms-tts-mya",
+)
+FALLBACK_MMS_VOICES = ("ctd", "eng", "mya")
+FALLBACK_MMS_FORMATS = ("wav",)
 # Curated fallbacks only: real Gemini API TTS model ids (live fetch overrides).
 FALLBACK_GEMINI_MODELS = ("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
 FALLBACK_GEMINI_VOICES = (
@@ -66,6 +74,9 @@ class ModelInfo:
     formats: list[str] = field(default_factory=list)
     tier: str = ""  # "free" | "paid" | "free-local" | "" (unknown)
     limits: dict[str, Any] = field(default_factory=dict)
+    pricing: dict[str, Any] = field(default_factory=dict)
+    context_length: int | None = None
+    description: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -75,6 +86,9 @@ class ModelInfo:
             "formats": list(self.formats),
             "tier": self.tier,
             "limits": dict(self.limits),
+            "pricing": dict(self.pricing),
+            "context_length": self.context_length,
+            "description": self.description,
         }
 
 
@@ -87,12 +101,40 @@ class ModelInfo:
 LIMITS_AS_OF = "2026-11-25"
 
 
-def model_tier(provider: str, model_id: str) -> str:
-    """Free/paid tier. OpenRouter's official signal is the `:free` id suffix."""
+def _pricing_is_free(pricing: dict | None) -> bool | None:
+    """Return True/False when pricing rates are known, else None."""
+    if not pricing or not isinstance(pricing, dict):
+        return None
+    rates: list[float] = []
+    for value in pricing.values():
+        if value is None or value == "":
+            continue
+        try:
+            rates.append(float(value))
+        except (TypeError, ValueError):
+            continue
+    if not rates:
+        return None
+    return all(rate == 0 for rate in rates)
+
+
+def model_tier(provider: str, model_id: str, pricing: dict | None = None) -> str:
+    """Free/paid tier.
+
+    OpenRouter: `:free` suffix or all-zero published pricing means free.
+    Gemini TTS: billed (preview). Piper: free-local.
+    """
     if provider == "piper":
         return "free-local"
     if provider == "openrouter":
-        return "free" if model_id.endswith(":free") else "paid"
+        free_by_price = _pricing_is_free(pricing)
+        if free_by_price is True:
+            return "free"
+        if model_id.endswith(":free"):
+            return "free"
+        if free_by_price is False:
+            return "paid"
+        return "paid"
     if provider == "gemini":
         # TTS models on the Gemini API are billed (preview); no `:free` class.
         return "paid"
@@ -140,13 +182,30 @@ MODEL_TEXT_LIMITS: dict[str, int] = {
 }
 
 # Curated unit prices (USD) for cost estimates where vendors publish them.
-# Anything unknown stays None — the estimator never invents a number.
+# Curated per-request rates for hosted TTS models where the provider
+# publishes a token/character rate. These are estimates: TTS billing is
+# model-specific and audio-token accounting varies. Each entry carries a
+# source so the UI can label it as an estimate, not a mystery number.
 MODEL_PRICING: dict[str, dict[str, Any]] = {
     "openai/gpt-4o-mini-tts": {
         "text_input_per_1m_tokens_usd": 0.60,
         "audio_output_per_1m_tokens_usd": 12.00,
         "approx_chars_per_token": 4,
-        "source": "https://platform.openai.com/docs/models/gpt-4o-mini-tts",
+        "source": "https://platform.openai.com/docs/pricing",
+        "as_of": LIMITS_AS_OF,
+    },
+    "gemini-2.5-flash-preview-tts": {
+        "text_input_per_1m_tokens_usd": 0.50,
+        "audio_output_per_1m_tokens_usd": 10.00,
+        "approx_chars_per_token": 4,
+        "source": "https://ai.google.dev/gemini-api/docs/pricing",
+        "as_of": LIMITS_AS_OF,
+    },
+    "gemini-2.5-pro-preview-tts": {
+        "text_input_per_1m_tokens_usd": 1.00,
+        "audio_output_per_1m_tokens_usd": 20.00,
+        "approx_chars_per_token": 4,
+        "source": "https://ai.google.dev/gemini-api/docs/pricing",
         "as_of": LIMITS_AS_OF,
     },
 }
@@ -162,8 +221,22 @@ def estimate_cost_usd(
     price = MODEL_PRICING.get(model or "")
     if price:
         tokens = max(1, len(text) // int(price.get("approx_chars_per_token", 4)))
-        usd = tokens / 1_000_000 * float(price["text_input_per_1m_tokens_usd"])
-        return round(usd, 6), "input-text estimate only; audio output billed separately"
+        in_rate = float(price.get("text_input_per_1m_tokens_usd", 0) or 0)
+        out_rate = float(price.get("audio_output_per_1m_tokens_usd", 0) or 0)
+        if out_rate > 0:
+            usd = (tokens / 1_000_000) * (in_rate + out_rate)
+            note = "estimated from published token rates (approx. chars/4 heuristic)"
+        elif in_rate > 0:
+            usd = (tokens / 1_000_000) * in_rate
+            note = "input-text estimate only; audio output billing unknown"
+        else:
+            usd = None
+            note = "unit price not published for this model — see provider pricing page"
+        if usd is not None:
+            source = str(price.get("source") or "")
+            if source:
+                note += f"; source: {source}"
+            return round(usd, 8), note
     return None, "unit price not published for this model — see provider pricing page"
 
 
@@ -333,18 +406,28 @@ def _extract_openrouter_speech(
         models.append(model_id.strip())
         all_voices.extend(voices)
         all_formats.extend(clean_formats)
+        pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
+        context_length = item.get("context_length")
+        if context_length is not None:
+            try:
+                context_length = int(context_length)
+            except (TypeError, ValueError):
+                context_length = None
         infos.append(
             ModelInfo(
                 id=model_id.strip(),
                 name=str(item.get("name") or ""),
                 voices=voices,
                 formats=clean_formats,
-                tier=model_tier("openrouter", model_id.strip()),
+                tier=model_tier("openrouter", model_id.strip(), pricing=pricing),
                 limits=(
                     {"max_text_chars": MODEL_TEXT_LIMITS[model_id.strip()]}
                     if model_id.strip() in MODEL_TEXT_LIMITS
                     else {}
                 ),
+                pricing=pricing,
+                context_length=context_length,
+                description=str(item.get("description") or ""),
             )
         )
     return (
@@ -396,6 +479,24 @@ def fallback_catalog(provider: str) -> ProviderCatalog:
             model_infos=[],
             voices=[],
             formats=list(PIPER_FORMATS),
+        )
+    if provider == "mms":
+        return ProviderCatalog(
+            provider=provider,
+            models=list(FALLBACK_MMS_MODELS),
+            model_infos=[
+                ModelInfo(
+                    id=model_id,
+                    name=model_id,
+                    voices=[model_id.rsplit("-", 1)[-1]],
+                    formats=list(FALLBACK_MMS_FORMATS),
+                    tier="local",
+                )
+                for model_id in FALLBACK_MMS_MODELS
+            ],
+            voices=list(FALLBACK_MMS_VOICES),
+            formats=list(FALLBACK_MMS_FORMATS),
+            source="curated (Hugging Face facebook/mms-tts-*)",
         )
     return ProviderCatalog(provider=provider, source="unknown", error="Unknown provider")
 
@@ -566,6 +667,26 @@ def fetch_piper_catalog(*, voices_dir: str | None = None, env: Any = None) -> Pr
     return catalog
 
 
+def fetch_mms_catalog(*, env: Any = None) -> ProviderCatalog:
+    """Return MMS catalog. MMS is local/HF; no API key required."""
+    catalog = fallback_catalog("mms")
+    try:
+        from zolai_tts.providers.mms import MMSProvider
+
+        installed = MMSProvider.is_available()
+    except Exception:  # noqa: BLE001
+        installed = False
+    catalog.details = {
+        "installed": installed,
+        "install": "uv sync --extra mms",
+        "default_model": "facebook/mms-tts-ctd",
+        "language": "ctd (Tedim/Chin Tedim)",
+    }
+    if not installed:
+        catalog.error = "MMS runtime not installed; showing curated models (uv sync --extra mms)"
+    return catalog
+
+
 def fetch_catalog(
     provider: str,
     *,
@@ -588,4 +709,6 @@ def fetch_catalog(
         return fetch_gemini_catalog(timeout=timeout, base_url=base_url, env=env, api_key=api_key)
     if provider == "piper":
         return fetch_piper_catalog(env=env)
+    if provider == "mms":
+        return fetch_mms_catalog(env=env)
     return fallback_catalog(provider)

@@ -99,6 +99,56 @@ def web_dist_index() -> Path:
     return web_dir() / "dist" / "index.html"
 
 
+# Piper runs in a dedicated Python 3.12 venv because piper-tts is not
+# compatible with Python >= 3.13. The main project venv may be newer.
+PIPER_VENV_DIR = repo_root() / ".venv-piper312"
+PIPER_REQUIRED_MINOR = (3, 12)
+
+
+def piper_venv_dir() -> Path:
+    configured = os.getenv("ZOLAI_TTS_PIPER_VENV")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return PIPER_VENV_DIR
+
+
+def piper_python() -> Path | None:
+    """Return the Piper venv Python executable, or None if missing."""
+    configured = os.getenv("ZOLAI_TTS_PIPER_PYTHON")
+    if configured:
+        path = Path(configured).expanduser()
+        return path if path.exists() else None
+    venv = piper_venv_dir()
+    candidate = venv / "bin" / "python"
+    if candidate.exists():
+        return candidate
+    candidate = venv / "Scripts" / "python.exe"
+    if candidate.exists():
+        return candidate
+    return None
+
+
+def piper_python_version(python: Path | None = None) -> str | None:
+    """Return 'major.minor.patch' for the Piper Python, or None."""
+    python = python or piper_python()
+    if python is None or not python.exists():
+        return None
+    try:
+        result = subprocess.run(
+            [str(python), "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    version = result.stdout.strip()
+    return version or None
+
+
 @dataclass
 class UIState:
     pid: int

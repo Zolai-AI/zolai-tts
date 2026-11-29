@@ -106,7 +106,7 @@ def test_secrets_are_write_only_and_masked(client: TestClient) -> None:
 
 
 def test_secrets_reject_unknown_names(client: TestClient) -> None:
-    res = client.post("/api/secrets", json={"values": {"AWS_SECRET_ACCESS_KEY": "nope"}})
+    res = client.post("/api/secrets", json={"values": {"OPENAI_API_KEY": "nope"}})
     assert res.status_code == 400
     assert "not settable" in res.json()["error"]
 
@@ -147,9 +147,15 @@ def test_settings_roundtrip_persists_to_database(client: TestClient) -> None:
 
 
 def test_settings_rejects_bad_storage_backend(client: TestClient) -> None:
+    res = client.post("/api/settings", json={"storage": {"preferred": "gcs"}})
+    assert res.status_code == 400
+    assert "local, r2, s3, or auto" in res.json()["error"]
+
+
+def test_settings_s3_selected_requires_configuration(client: TestClient) -> None:
     res = client.post("/api/settings", json={"storage": {"preferred": "s3"}})
     assert res.status_code == 400
-    assert "local, r2, or auto" in res.json()["error"]
+    assert "not configured" in res.json()["error"]
 
 
 def test_storage_r2_requires_configuration(client: TestClient) -> None:
@@ -169,7 +175,7 @@ def test_synthesize_persists_run_usage_and_audio(
         "/api/synthesize",
         json={
             "provider": "piper",
-            "text": "Dam maw kongzong hi.",
+            "text": "Ka dam hi.",
             "voice": "/voices/zolai.onnx",
             "language": "ted",
             "out_name": "dbtestrun",
@@ -235,6 +241,81 @@ def test_budget_blocks_when_daily_limit_exceeded(
     )
     assert res.status_code == 402
     assert "daily" in res.json()["reasons"][0]
+
+
+# ----------------------------------------------------- synthesize: bridge params
+
+
+def test_dry_run_plan_reports_bridge_and_tone(client: TestClient) -> None:
+    res = client.post(
+        "/api/synthesize",
+        json={
+            "provider": "piper",
+            "text": "Kei in nang it hi.",
+            "voice": "en_US-lessac-medium",
+            "language": "ted",
+            "dry_run": True,
+        },
+    )
+    assert res.status_code == 200
+    plan = res.json()["plan"]
+    assert plan["bridge"] == "auto" and plan["tone"] == "off"
+
+
+def test_dry_run_hosted_respell_uses_respected_text(client: TestClient) -> None:
+    res = client.post(
+        "/api/synthesize",
+        json={
+            "provider": "gemini",
+            "text": "Kei in nang it hi.",
+            "voice": "Kore",
+            "language": "ted",
+            "bridge": "respell",
+            "dry_run": True,
+        },
+    )
+    assert res.status_code == 200
+    plan = res.json()["plan"]
+    assert plan["respelled_text"] == "Kay in nang it hee."
+    sent = plan["request"]["input"][0]["content"][0]["text"]
+    assert sent == "Kay in nang it hee."
+
+
+def test_bridge_validation(client: TestClient) -> None:
+    base = {"provider": "piper", "text": "Hi.", "voice": "/v.onnx", "dry_run": True}
+    assert client.post("/api/synthesize", json={**base, "bridge": "magic"}).status_code == 400
+    assert client.post("/api/synthesize", json={**base, "tone": "magic"}).status_code == 400
+    hosted = {"provider": "gemini", "text": "Hi.", "voice": "Kore", "dry_run": True}
+    assert client.post("/api/synthesize", json={**hosted, "bridge": "on"}).status_code == 400
+
+
+def test_piper_options_receive_bridge_mode(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_get_provider(name: str, **options: object) -> FakeEngine:
+        captured["name"] = name
+        captured.update(options)
+        return FakeEngine()
+
+    monkeypatch.setattr(server, "get_provider", fake_get_provider)
+    res = client.post(
+        "/api/synthesize",
+        json={
+            "provider": "piper",
+            "text": "Kei hi.",
+            "voice": "/v.onnx",
+            "language": "ted",
+            "bridge": "on",
+            "tone": "stress",
+            "out_name": "bridgerun",
+        },
+    )
+    assert res.status_code == 200
+    assert captured["name"] == "piper"
+    assert captured["bridge_mode"] == "on"
+    assert captured["tone"] == "stress"
 
 
 def test_failed_run_is_recorded_and_visible(
@@ -364,7 +445,7 @@ def test_contribution_flow_with_review_status(client: TestClient) -> None:
             "consent": "true",
             "speaker_alias": "pa-khoi",
             "language": "ted",
-            "prompt": "Kamsinlo.",
+            "prompt": "Khat, nih, thum, li, nga.",
             "license": "cc-by-4.0",
             "note": "Tamwe speaker",
         },
@@ -503,3 +584,50 @@ def test_no_secret_values_anywhere_in_responses(
     ):
         body = client.get(path)
         assert fake_key not in body.text, path
+
+
+# ------------------------------------------------------------------- deletes
+
+
+def test_delete_run_removes_row_reviews_and_audio(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = _make_run(client, monkeypatch, "deleterun1")
+    client.post("/api/reviews", json={"run_id": run_id, "verdict": "pass"})
+    assert client.get("/api/audio/deleterun1").status_code == 200
+
+    res = client.delete(f"/api/runs/{run_id}")
+    assert res.status_code == 200 and res.json()["deleted"] == run_id
+
+    assert client.get(f"/api/runs/{run_id}").status_code == 404
+    assert client.get("/api/audio/deleterun1").status_code == 404  # object purged too
+    assert client.get("/api/reviews?run_id=deleterun1").json()["reviews"] == []
+    # the spend record survives its run being deleted
+    assert client.get("/api/usage").json()["totals"]["calls"] >= 1
+
+
+def test_delete_recording_removes_its_contribution(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "get_provider", lambda *a, **k: FakeEngine())
+    contribution = client.post(
+        "/api/contributions",
+        files={"file": ("take.wav", _wav_bytes(), "audio/wav")},
+        data={"consent": "true", "speaker_alias": "pa-khoi"},
+    ).json()["contribution"]
+
+    res = client.delete(f"/api/contributions/{contribution['id']}")
+    assert res.status_code == 200
+    assert client.get("/api/contributions").json()["contributions"] == []
+    # withdrawing a contribution must not leave its audio behind
+    assert client.get(contribution["audio_url"]).status_code == 404
+
+
+def test_delete_paths_validate_ids_and_existence(client: TestClient) -> None:
+    # traversal is normalised by the router; the id regex is what rejects a
+    # well-formed-looking path that is not a safe identifier
+    assert client.delete("/api/runs/a/b").status_code in (400, 404, 405, 422)
+    assert client.delete("/api/runs/sh0rt").status_code == 400  # under 6 chars
+    assert client.delete("/api/runs/nosuchrun1").status_code == 404
+    assert client.delete("/api/recordings/nosuchrec1").status_code == 404
+    assert client.delete("/api/contributions/nosuchct1").status_code == 404

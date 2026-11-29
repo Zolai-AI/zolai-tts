@@ -117,7 +117,7 @@ class LocalStorage(StorageBackend):
 
 @dataclass
 class R2Storage(StorageBackend):
-    """Cloudflare R2 through the S3 API (boto3)."""
+    """S3-compatible object storage through boto3 (R2, S3, MinIO, etc.)."""
 
     bucket: str
     account_id: str
@@ -125,9 +125,8 @@ class R2Storage(StorageBackend):
     secret_access_key: str
     region: str = "auto"
     endpoint_url: str = ""
+    name: str = "r2"
     _client: Any = None
-
-    name = "r2"
 
     def __post_init__(self) -> None:
         self.endpoint_url = self.endpoint_url or (
@@ -182,7 +181,7 @@ class R2Storage(StorageBackend):
 
     def info(self) -> dict[str, Any]:
         return {
-            "backend": "r2",
+            "backend": self.name,
             "bucket": self.bucket,
             "endpoint": self.endpoint_url,
             "account_id_masked": mask(self.account_id),
@@ -214,16 +213,25 @@ def _env_first(*names: str) -> str:
 
 def r2_from_environment() -> R2Storage:
     return R2Storage(
-        bucket=_env_first("ZOLAI_TTS_R2_BUCKET", "R2_BUCKET", "AWS_BUCKET"),
-        account_id=_env_first("ZOLAI_TTS_R2_ACCOUNT_ID", "R2_ACCOUNT_ID", "AWS_ACCOUNT_ID"),
-        access_key_id=_env_first(
-            "ZOLAI_TTS_R2_ACCESS_KEY_ID", "R2_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"
-        ),
-        secret_access_key=_env_first(
-            "ZOLAI_TTS_R2_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY"
-        ),
-        region=_env_first("ZOLAI_TTS_R2_REGION", "AWS_REGION") or "auto",
+        bucket=_env_first("ZOLAI_TTS_R2_BUCKET", "R2_BUCKET"),
+        account_id=_env_first("ZOLAI_TTS_R2_ACCOUNT_ID", "R2_ACCOUNT_ID"),
+        access_key_id=_env_first("ZOLAI_TTS_R2_ACCESS_KEY_ID", "R2_ACCESS_KEY_ID"),
+        secret_access_key=_env_first("ZOLAI_TTS_R2_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY"),
+        region=_env_first("ZOLAI_TTS_R2_REGION") or "auto",
         endpoint_url=_env_first("ZOLAI_TTS_R2_ENDPOINT_URL", "R2_ENDPOINT_URL"),
+        name="r2",
+    )
+
+
+def s3_from_environment() -> R2Storage:
+    return R2Storage(
+        bucket=_env_first("ZOLAI_TTS_S3_BUCKET", "AWS_BUCKET"),
+        account_id="",
+        access_key_id=_env_first("ZOLAI_TTS_S3_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"),
+        secret_access_key=_env_first("ZOLAI_TTS_S3_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY"),
+        region=_env_first("ZOLAI_TTS_S3_REGION", "AWS_REGION") or "us-east-1",
+        endpoint_url=_env_first("ZOLAI_TTS_S3_ENDPOINT_URL"),
+        name="s3",
     )
 
 
@@ -236,14 +244,14 @@ class StorageHub:
     preferred: Backend = "local"
 
     def active(self) -> StorageBackend:
-        if self.preferred == "r2" and self.r2.configured:
+        if self.preferred in ("r2", "s3") and self.r2.configured:
             return self.r2
         return self.local
 
     def backend(self, name: str | None) -> StorageBackend:
-        if name == "r2":
+        if name in ("r2", "s3"):
             if not self.r2.configured:
-                raise RuntimeError("R2 storage requested but not configured")
+                raise RuntimeError(f"{name} storage requested but not configured")
             return self.r2
         if name == "local":
             return self.local
@@ -271,9 +279,18 @@ class StorageHub:
         raise FileNotFoundError(key)
 
     def delete(self, backend_name: str | None, key: str) -> None:
-        for backend in (
-            (self.local, self.r2) if backend_name is None else (self.backend(backend_name),)
-        ):
+        """Remove an object from every backend that could hold it.
+
+        The named backend is only where the write was *recorded*: an R2 object
+        always has a local mirror, so deleting from R2 alone would leave the
+        copy playable from disk after the run it belongs to is gone.
+        """
+        targets: list[StorageBackend] = [self.local]
+        if backend_name in (None, "r2"):
+            targets.append(self.r2)
+        if backend_name not in (None, "local", "r2"):
+            targets.append(self.backend(backend_name))
+        for backend in targets:
             if isinstance(backend, R2Storage) and not backend.configured:
                 continue
             with contextlib.suppress(Exception):  # best-effort across backends
@@ -295,30 +312,43 @@ class StorageHub:
             return None
 
     def info(self) -> dict[str, Any]:
+        obj = self.r2.info()
         return {
             "preferred": self.preferred,
             "active": self.active().name,
             "local": self.local.info(),
-            "r2": self.r2.info(),
+            "r2": obj,
+            "s3": obj,
+            "object": obj,
         }
 
 
 def build_storage(preferred: str | None = None, store_root: Path | None = None) -> StorageHub:
     raw = preferred or os.getenv("ZOLAI_TTS_STORAGE_BACKEND") or "local"
     choice = raw.strip().lower()
-    if choice not in {"local", "r2", "auto"}:
-        raise ValueError("storage must be 'local', 'r2', or 'auto'")
+    if choice not in {"local", "r2", "s3", "auto"}:
+        raise ValueError("storage must be 'local', 'r2', 's3', or 'auto'")
     r2 = r2_from_environment()
-    if choice in {"r2", "auto"} and not r2.configured:
-        if choice == "r2":
-            raise RuntimeError(
-                "R2 selected but not configured: need bucket, account id, access key, secret key "
-                "(ZOLAI_TTS_R2_* or R2_* environment variables)"
-            )
-        choice = "local"
+    s3 = s3_from_environment()
+    backend = r2 if choice in {"r2", "auto"} else s3 if choice == "s3" else r2
+    if choice == "auto":
+        if r2.configured:
+            choice = "r2"
+            backend = r2
+        elif s3.configured:
+            choice = "s3"
+            backend = s3
+        else:
+            choice = "local"
+            backend = r2
+    if choice in {"r2", "s3"} and not backend.configured:
+        env_hint = "ZOLAI_TTS_R2_*" if choice == "r2" else "ZOLAI_TTS_S3_* / AWS_*"
+        raise RuntimeError(
+            f"{choice.upper()} selected but not configured: set bucket, access key, secret key ({env_hint})."
+        )
     return StorageHub(
         local=LocalStorage(store_root or objects_dir()),
-        r2=r2,
+        r2=backend,
         preferred="local" if choice == "auto" else choice,  # type: ignore[arg-type]
     )
 

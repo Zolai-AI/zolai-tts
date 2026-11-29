@@ -31,6 +31,15 @@ DEFAULT_API_TIMEOUT = 3.0
 #: Env var names (presence-checked by the CLI; values never printed).
 API_BASE_ENV = "ZOLAI_API_BASE"
 DB_PATH_ENV = "ZOLAI_DB_PATH"
+#: Core's TTS registry is member-gated: requests carry X-API-Key when a
+#: ZOLAI_API_KEY is available (session store first, then environment).
+API_KEY_ENV = "ZOLAI_API_KEY"
+
+
+def _api_key() -> str | None:
+    from .secrets import get_secret
+
+    return get_secret(API_KEY_ENV)
 
 
 class VoiceLookupError(RuntimeError):
@@ -91,16 +100,27 @@ def _voice_from_mapping(record: dict[str, Any], source: str) -> Voice:
 
 
 def _api_lookup(voice_key: str, api_base: str, timeout: float) -> Voice:
-    """API-first lookup. 404 ⇒ :class:`VoiceNotFoundError`; transport/5xx ⇒ raise
-    whatever came in so the caller can fall back."""
+    """API-first lookup. 404 ⇒ :class:`VoiceNotFoundError`; 401/403 ⇒
+    :class:`VoiceLookupError` (a missing/under-scoped key must fail loudly, not
+    silently fall back); transport/5xx ⇒ raise whatever came in so the caller
+    can fall back to the read-only store."""
     url = f"{api_base.rstrip('/')}/api/v1/tts/voices/{urllib.parse.quote(voice_key)}"
-    request = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
+    headers = {"Accept": "application/json"}
+    key = _api_key()
+    if key:
+        headers["X-API-Key"] = key
+    request = urllib.request.Request(url, method="GET", headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise VoiceNotFoundError(f"unknown voice_key {voice_key!r}") from exc
+        if exc.code in (401, 403):
+            raise VoiceLookupError(
+                f"voice {voice_key!r} — core rejected the lookup ({exc.code}); "
+                f"set ZOLAI_API_KEY (member scope) or check the key's scopes"
+            ) from exc
         raise  # 5xx / other → caller falls back to the store
     record = payload.get("voice") if isinstance(payload, dict) and "voice" in payload else payload
     if not isinstance(record, dict):

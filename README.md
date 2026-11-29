@@ -65,13 +65,21 @@ zolai-tts/
 ## Quick Start
 
 ```bash
-uv sync --extra dev
-uv run --extra dev python -m pytest            # offline; live Gemini test skipped
-uv run --extra dev python -m ruff check src tests
-uv run --extra dev python -m mypy src
+# Recommended: set up everything (env + python deps + web + piper + db)
+uv run zolai-tts setup all
+
+# Or set up components individually:
+uv run zolai-tts setup env      # .env from .env.example
+uv run zolai-tts setup python   # uv sync --extra dev --extra serve
+uv run zolai-tts setup web      # bun install + bun run build
+uv run zolai-tts setup piper    # Python 3.12 venv + piper-tts (local ONNX)
+uv run zolai-tts setup db       # init + migrate + compatibility check
 
 uv run zolai-tts --help
 uv run zolai-tts doctor
+uv run --extra dev python -m pytest            # offline; live Gemini test skipped
+uv run --extra dev python -m ruff check src tests
+uv run --extra dev python -m mypy src
 uv run zolai-tts-prepare --help
 uv run zolai-tts-synth --help
 
@@ -91,6 +99,50 @@ uv run zolai-tts synth -- --text "Hello" --provider openrouter --voice alloy \
 
 `--dry-run` writes no audio and needs no key or backend. Real synthesis requires a
 real ONNX voice supplied via `--voice`; none is committed.
+
+## Zolai pronunciation bridge (English voices)
+
+No Zolai voice model exists yet, so any English Piper ONNX voice can stand in for
+community demos. The problem is that espeak-ng's English G2P reads Tedim orthography
+with English sound values (`khua` → /k.hu.a/, `thang` → /θæŋ/). The bridge in
+`src/zolai_tts/frontend/bridge.py` converts Zolai text to explicit IPA *before*
+handing it to Piper, using Piper's `[[raw phonemes]]` block syntax, which bypasses
+espeak's English reader while keeping its punctuation and number handling:
+
+| Grapheme | IPA | | Grapheme | IPA |
+|---|---|---|---|---|
+| `kh th ph gh bh ch` | `kʰ tʰ pʰ ɡʰ bʰ tʃʰ` | | `ng` | `ŋ` |
+| `hl` | `ɬ` | | `aw ai au ei oi` | `aʊ aɪ aʊ eɪ ɔɪ` |
+| long vowels `aa ee oo` | `aː eː oː` | | pawfi `'` | `ʔ` |
+| `in it i` (pronouns) | `ʔin ʔit ʔi` | | final `o` | `oʊ` |
+
+- **Piper**: enabled automatically for Zolai language codes on `en-*` voices; the
+  output respects each voice's phoneme inventory (missing symbols fall back to the
+  nearest supported one). Flag: `--bridge auto|on|off`, `--tone off|stress`.
+- **Hosted (Gemini/OpenRouter)**: `--bridge respell` rewrites the text with
+  English-style respelling (`kh → k`, `kei → kay`, `in → in'`, final `o → oh`) so
+  English TTS models approximate Zolai pronunciation from the spelling alone.
+- **Studio**: exposed as the *Zolai bridge* selector (and a tone toggle for Piper)
+  in the Synthesize card; the run metadata records the bridged text.
+
+Honest limits: English voices cannot reproduce lexical **tone** (high/mid/low) —
+the `stress` approximation is crude; vowel length and `ʔ` onsets are approximations
+that will vary by voice. Real fidelity still comes from training a Zolai voice on
+community recordings (`dataset/schemas/`). The bridge is the stopgap that makes
+today's English voices speak the language legibly.
+
+```bash
+# Works with any installed English voice — the bridge is automatic for Zolai text:
+uv run --extra serve zolai-tts synth -- --provider piper --language ted \
+  --voice en_US-lessac-medium --text "Kei in nang. Khua nih hi." --out /tmp/zolai-bridge.wav
+
+# Force the bridge off (raw espeak English reading) for comparison:
+uv run --extra serve zolai-tts synth -- --provider piper --language ted --bridge off \
+  --voice en_US-lessac-medium --text "Kei in nang." --out /tmp/zolai-raw.wav
+```
+
+The result JSON reports `bridged_text`, the per-word mapping, any phonemes the
+voice lacked, and the tone mode, so every synthesis is auditable.
 
 ## Menu CLI & Local UI Management
 
@@ -219,7 +271,10 @@ than silently falling back.
   without an explicit consent tick; consent, license and speaker alias are stored
   with the audio. **Sound check** reviews are stored against the run, so the same
   clip can be re-checked after a model or voice change.
-- Piper needs a local ONNX voice; `piper-tts` is unavailable on Python >=3.13.
+- Piper needs a local ONNX voice. `piper-tts` is incompatible with Python >=3.13,
+  so use the dedicated setup: `zolai-tts setup piper` (creates `.venv-piper312`
+  with Python 3.12 and installs `piper-tts`). Put `.onnx`/`.onnx.json` voices in
+  `voices/piper/` or pass an absolute `--voice` path.
   Gemini/OpenRouter remain experimental for Tedim/Zolai/Zomi.
 
 ## Optional Hosted Providers / AI SDK Layer

@@ -99,7 +99,11 @@ def build_engine(url: str) -> Engine:
 
         @event.listens_for(engine, "begin")
         def _sqlite_begin(conn: Any) -> None:  # pragma: no cover - driver hook
-            conn.exec_driver_sql("BEGIN")
+            # IMMEDIATE takes the write lock at BEGIN, so a concurrent writer
+            # waits on busy_timeout instead of failing instantly with
+            # "database is locked" (the deferred form cannot be retried by
+            # SQLite when a reader upgrades to a write).
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
 
     return engine
 

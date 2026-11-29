@@ -103,6 +103,8 @@ zolai-tts = "zolai_tts.cli:main"
 zolai-tts-prepare = "zolai_tts.data.preprocess:main"
 zolai-tts-synth = "zolai_tts.inference.synthesize:main"
 zolai-tts-ui = "zolai_tts.server:main"
+zolai-tts-verify-glosses = "scripts.verify_glosses:main"
+zolai-tts-learn-parallel = "scripts.learn_from_parallel:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/zolai_tts"]

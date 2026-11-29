@@ -33,7 +33,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Separator } from '@/components/ui/separator'
+
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -44,7 +44,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { HistoryPanel } from '@/features/studio/history-panel'
+import { PiperVoicesPanel } from '@/features/studio/piper-voices-panel'
 import { Textarea } from '@/components/ui/textarea'
 import { Toaster } from '@/components/ui/sonner'
 import {
@@ -56,13 +57,16 @@ import {
   AudioPlayerTimeDisplay,
   AudioPlayerTimeRange,
 } from '@/components/ai-elements/audio-player'
-import { AudioLines, BadgeCheck, Mic, Settings, Wallet } from 'lucide-react'
+import { AudioLines, BadgeCheck, Mic, Settings, Square, Volume2, Wallet } from 'lucide-react'
 
-import { formatDuration, money, queryKeys } from '@/lib/api'
+import { api, formatDuration, money, queryKeys } from '@/lib/api'
 import {
   useCatalogsQueries,
+  useDownloadPiperVoicesMutation,
   useHealthQuery,
   useMetaQuery,
+  usePiperVoicesQuery,
+  useRefreshPiperInventoryMutation,
   useProvidersQuery,
   useRecordingsQuery,
   useRunsQuery,
@@ -75,39 +79,117 @@ import { ReviewPanel } from '@/features/studio/review-panel'
 import { SettingsPanel } from '@/features/studio/settings-panel'
 import { ThemeToggle } from '@/components/theme-toggle'
 import type { Catalog, SynthesizeResponse } from '@/lib/types'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarSeparator,
+  SidebarTrigger,
+} from '@/components/ui/sidebar'
+import { TooltipProvider } from '@/components/ui/tooltip'
 
-const LANGUAGES = ['ted', 'zolai', 'zomi', 'en'] as const
-const CUSTOM = '__custom__' 
+const CUSTOM = '__custom__'
+const STUDIO_STORAGE_KEY = 'zolai-tts-studio-v1'
 
-/** Label/value pair for the result summary. */
+const DEFAULT_LANGUAGES: { code: string; label: string }[] = [
+  { code: 'ted', label: 'Tedim' },
+  { code: 'zolai', label: 'Zolai' },
+  { code: 'zomi', label: 'Zomi' },
+  { code: 'en', label: 'English' },
+] 
+
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-0.5">
+    <div>
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="font-medium">{children}</dd>
     </div>
   )
 }
 
+type StudioSettings = {
+  provider: string
+  language: string
+  model: string
+  voice: string
+  format: string
+  baseUrl: string
+  customModel: string
+  customVoice: string
+  dryRun: boolean
+  bridge: string
+  tone: string
+}
+
+function loadStudioSettings(): Partial<StudioSettings> {
+  try {
+    const raw = localStorage.getItem(STUDIO_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Partial<StudioSettings>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Label/value pair for the language selector. */
 function StudioView() {
-  const queryClient = useQueryClient()
-  const [provider, setProvider] = useState('piper')
-  const [language, setLanguage] = useState('ted')
-  const [model, setModel] = useState('')
-  const [voice, setVoice] = useState('')
-  const [format, setFormat] = useState('wav')
-  const [baseUrl, setBaseUrl] = useState('')
-  const [customModel, setCustomModel] = useState('')
-  const [customVoice, setCustomVoice] = useState('')
+  const [initialSettings] = useState(loadStudioSettings)
+  const [provider, setProvider] = useState(() => initialSettings.provider ?? '')
+  const [language, setLanguage] = useState(() => initialSettings.language ?? 'zom_Latn')
+  const [model, setModel] = useState(() => initialSettings.model ?? '')
+  const [voice, setVoice] = useState(() => initialSettings.voice ?? '')
+  const [format, setFormat] = useState<string>(() => initialSettings.format ?? 'wav')
+  const [baseUrl, setBaseUrl] = useState(() => initialSettings.baseUrl ?? '')
+  const [customModel, setCustomModel] = useState(() => initialSettings.customModel ?? '')
+  const [customVoice, setCustomVoice] = useState(() => initialSettings.customVoice ?? '')
   const [text, setText] = useState('Dam maw? Zomi')
-  const [dryRun, setDryRun] = useState(true)
+  const [dryRun, setDryRun] = useState(() => initialSettings.dryRun ?? true)
+  const [bridge, setBridge] = useState(() => initialSettings.bridge ?? 'auto')
+  const [tone, setTone] = useState(() => initialSettings.tone ?? 'off')
+  const [piperFullLibrary, setPiperFullLibrary] = useState(false)
+  const [historyRefreshing, setHistoryRefreshing] = useState(false)
   const [result, setResult] = useState<SynthesizeResponse | null>(null)
   const [note, setNote] = useState('')
-  const fileRef = useRef<HTMLInputElement>(null)
   const lastProvider = useRef('')
+  const queryClient = useQueryClient()
+
+  useEffect(() => {
+    try {
+      const payload: StudioSettings = {
+        provider,
+        language,
+        model,
+        voice,
+        format,
+        baseUrl,
+        customModel,
+        customVoice,
+        dryRun,
+        bridge,
+        tone,
+      }
+      localStorage.setItem(STUDIO_STORAGE_KEY, JSON.stringify(payload))
+    } catch {
+      // ignore storage failures
+    }
+  }, [provider, language, model, voice, format, baseUrl, customModel, customVoice, dryRun, bridge, tone])
 
   const providersQuery = useProvidersQuery()
   const providers = providersQuery.data?.providers ?? []
+  const metaQuery = useMetaQuery()
+  const languageOptions = metaQuery.data?.languages?.length
+    ? metaQuery.data.languages.map((item) => ({ code: item.code, label: item.label }))
+    : DEFAULT_LANGUAGES
   useEffect(() => {
     if (!providers.length) return
     setProvider((current) =>
@@ -127,11 +209,71 @@ function StudioView() {
 
   const runsQuery = useRunsQuery()
   const recordingsQuery = useRecordingsQuery()
+  const piperVoicesQuery = usePiperVoicesQuery(provider === 'piper', piperFullLibrary)
+  const refreshPiperInventory = useRefreshPiperInventoryMutation()
+  const downloadPiperMutation = useDownloadPiperVoicesMutation({
+    onSuccess: (data) => {
+      const allOk = data.all_ok ?? data.ok
+      if (allOk) toast.success('Piper voices updated')
+      else toast.warning('Some Piper voices failed to download')
+      void queryClient.invalidateQueries({ queryKey: queryKeys.catalog('piper') })
+    },
+    onError: (err) => toast.error(err.message),
+  })
+  const [downloadingPiper, setDownloadingPiper] = useState<string | null>(null)
+  const [previewingKey, setPreviewingKey] = useState<string | null>(null)
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null)
+
+  const previewVoice = async (previewKey: string, voiceId: string, providerName = provider, lang = language) => {
+    if (previewingKey === previewKey) {
+      previewAudioRef.current?.pause()
+      previewAudioRef.current = null
+      setPreviewingKey(null)
+      return
+    }
+    previewAudioRef.current?.pause()
+    setPreviewingKey(previewKey)
+    try {
+      const sample =
+        lang === 'en'
+          ? 'Hello. This is a short voice preview.'
+          : 'Lungdam. Hih pen awging etna nam khat ahi hi.'
+      const response = await api.synthesize({
+        text: sample,
+        provider: providerName,
+        model: model || null,
+        voice: voiceId,
+        language: lang || 'ted',
+        response_format: 'mp3',
+        dry_run: false,
+      })
+      const audioUrl = response.run?.audio_url
+      if (!audioUrl) throw new Error('No audio URL returned')
+      const audio = new Audio(audioUrl)
+      previewAudioRef.current = audio
+      audio.onended = () => {
+        setPreviewingKey((current) => (current === previewKey ? null : current))
+      }
+      audio.onerror = () => {
+        setPreviewingKey((current) => (current === previewKey ? null : current))
+        toast.error('Could not play voice preview')
+      }
+      await audio.play()
+    } catch (err) {
+      setPreviewingKey((current) => (current === previewKey ? null : current))
+      toast.error(err instanceof Error ? err.message : 'Voice preview failed')
+    }
+  }
 
   const activeProvider = providers.find((item) => item.name === provider)
   const catalog = catalogs[provider]
   const modelInfo = catalog?.model_infos.find((item) => item.id === model)
-  const voices = modelInfo?.voices.length ? modelInfo.voices : (catalog?.voices ?? [])
+  const voices =
+    provider === 'piper'
+      ? (catalog?.voices ?? [])
+      : modelInfo?.voices.length
+        ? modelInfo.voices
+        : (catalog?.voices ?? [])
   const formats = modelInfo?.formats.length ? modelInfo.formats : (catalog?.formats ?? ['wav'])
   const error = providersQuery.error instanceof Error ? providersQuery.error.message : ''
   const synthMutation = useSynthesizeMutation({
@@ -159,15 +301,22 @@ function StudioView() {
   const recordings = recordingsQuery.data?.recordings ?? []
 
   useEffect(() => {
-    if (!catalog || lastProvider.current === provider) return
-    lastProvider.current = provider
-    const preferred = ['fish-audio/s2.1-pro-free:free', 'heygen/heygen-voice-1-turbo:free']
-    setModel(preferred.find((id) => catalog.models.includes(id)) ?? catalog.models[0] ?? '')
-    setVoice(catalog.voices[0] ?? '')
-    setFormat(catalog.formats[0] ?? 'wav')
-    setBaseUrl(provider === 'openrouter' ? 'https://openrouter.ai/api/v1' : '')
-    setCustomModel('')
-    setCustomVoice('')
+    if (!catalog) return
+    if (lastProvider.current !== provider) {
+      lastProvider.current = provider
+      const preferred = ['fish-audio/s2.1-pro-free:free', 'heygen/heygen-voice-1-turbo:free']
+      setModel(preferred.find((id) => catalog.models.includes(id)) ?? catalog.models[0] ?? '')
+      setVoice(catalog.voices[0] ?? '')
+      setFormat(catalog.formats[0] ?? 'wav')
+      setBaseUrl(provider === 'openrouter' ? 'https://openrouter.ai/api/v1' : '')
+      setCustomModel('')
+      setCustomVoice('')
+      return
+    }
+    // Same provider: fill empty selections when catalog gains options (e.g. Piper download).
+    setModel((current) => current && (current === CUSTOM || catalog.models.includes(current)) ? current : (catalog.models[0] ?? ''))
+    setVoice((current) => current && (current === CUSTOM || catalog.voices.includes(current)) ? current : (catalog.voices[0] ?? ''))
+    setFormat((current) => current && catalog.formats.includes(current) ? current : (catalog.formats[0] ?? 'wav'))
   }, [provider, catalog])
 
   function onModelChange(value: string) {
@@ -178,21 +327,49 @@ function StudioView() {
     setFormat(info?.formats[0] ?? catalog?.formats[0] ?? 'wav')
   }
 
+  async function onPiperDownload(names: string[]) {
+    const key =
+      names.length === 0
+        ? '__default__'
+        : names.length === 1
+          ? names[0]
+          : `bulk:${names.length}`
+    setDownloadingPiper(key)
+    try {
+      await downloadPiperMutation.mutateAsync(names.length ? { names } : {})
+    } finally {
+      setDownloadingPiper(null)
+    }
+  }
+
   async function onSynthesize() {
     if (!text.trim()) {
       toast.error('Text is required.')
       return
     }
-    await synthMutation.mutateAsync({
-      provider,
-      text,
-      language,
-      voice: customVoice || voice,
-      model: customModel || model || null,
-      response_format: format,
-      base_url: baseUrl || null,
-      dry_run: dryRun,
-    })
+    const selectedVoice = customVoice || voice
+    const selectedModel = customModel || model || null
+    if (provider === 'piper' && !selectedVoice) {
+      toast.error('Select a Piper voice before synthesizing.')
+      return
+    }
+    try {
+      await synthMutation.mutateAsync({
+        provider,
+        text,
+        language,
+        voice: selectedVoice,
+        model: selectedModel,
+        response_format: format,
+        base_url: baseUrl || null,
+        dry_run: dryRun,
+        bridge,
+        tone: provider === 'piper' ? tone : 'off',
+        note: note || undefined,
+      })
+    } catch {
+      // onError handler reports the failure
+    }
   }
 
   async function onRefresh() {
@@ -211,16 +388,26 @@ function StudioView() {
     }
   }
 
-  async function onUpload(file: File | undefined) {
-    if (!file) return
+  async function onHistoryRefresh() {
+    setHistoryRefreshing(true)
+    try {
+      await Promise.all([runsQuery.refetch(), recordingsQuery.refetch()])
+      toast.success('History refreshed')
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setHistoryRefreshing(false)
+    }
+  }
+
+  async function onUpload(file: File, noteText?: string) {
     const body = new FormData()
     body.append('file', file)
     body.append('provider', provider)
     body.append('model', customModel || model)
     body.append('voice', customVoice || voice)
-    body.append('note', note)
+    if (noteText) body.append('note', noteText)
     await uploadMutation.mutateAsync(body)
-    if (fileRef.current) fileRef.current.value = ''
   }
 
   return (
@@ -279,20 +466,33 @@ function StudioView() {
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="tts-language">Language</FieldLabel>
-                  <Select value={language} onValueChange={setLanguage}>
+                  <Select
+                    value={languageOptions.some((item) => item.code === language) ? language : CUSTOM}
+                    onValueChange={(v) => {
+                      if (v) setLanguage(v === CUSTOM ? '' : v)
+                    }}
+                  >
                     <SelectTrigger id="tts-language">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectGroup>
-                        {LANGUAGES.map((item) => (
-                          <SelectItem key={item} value={item}>
-                            {item}
+                        {languageOptions.map((item) => (
+                          <SelectItem key={item.code} value={item.code}>
+                            {item.label} ({item.code})
                           </SelectItem>
                         ))}
+                        <SelectItem value={CUSTOM}>Custom…</SelectItem>
                       </SelectGroup>
                     </SelectContent>
                   </Select>
+                  {!languageOptions.some((item) => item.code === language) && (
+                    <Input
+                      placeholder="language code (e.g. ctd, my, en)"
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value)}
+                    />
+                  )}
                 </Field>
               </div>
 
@@ -322,7 +522,19 @@ function StudioView() {
                   />
                 ) : null}
                 <FieldDescription>
-                  {catalog?.source ? `Source: ${catalog.source}` : 'Waiting for catalog.'}
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span>{catalog?.source ? `Source: ${catalog.source}` : 'Waiting for catalog.'}</span>
+                    {modelInfo?.tier ? <Badge variant={modelInfo.tier === 'free' ? 'secondary' : 'outline'}>{modelInfo.tier}</Badge> : null}
+                    {modelInfo?.context_length ? <span className="text-muted-foreground">ctx {modelInfo.context_length.toLocaleString()}</span> : null}
+                  </span>
+                  {modelInfo?.pricing && Object.keys(modelInfo.pricing).length > 0 ? (
+                    <span className="mt-1 block font-mono text-[11px] text-muted-foreground">
+                      {Object.entries(modelInfo.pricing)
+                        .filter(([, v]) => v !== null && v !== undefined && v !== '')
+                        .map(([k, v]) => `${k}: ${v}`)
+                        .join(' · ')}
+                    </span>
+                  ) : null}
                 </FieldDescription>
               </Field>
 
@@ -330,21 +542,46 @@ function StudioView() {
                 <FieldLabel htmlFor="tts-voice">
                   {activeProvider?.voice_kind === 'path' ? 'Voice model path (.onnx)' : 'Voice'}
                 </FieldLabel>
-                <Select value={voice || undefined} onValueChange={setVoice}>
-                  <SelectTrigger id="tts-voice">
-                    <SelectValue placeholder="Select a voice" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {voices.map((id) => (
-                        <SelectItem key={id} value={id}>
-                          {id}
-                        </SelectItem>
-                      ))}
-                      <SelectItem value={CUSTOM}>Custom voice…</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                <div className="flex gap-2">
+                  <Select
+                    value={voice || undefined}
+                    onValueChange={(value) => {
+                      setVoice(value)
+                      if (provider === 'piper' && value !== CUSTOM) {
+                        setModel(value)
+                      }
+                    }}
+                  >
+                    <SelectTrigger id="tts-voice" className="flex-1">
+                      <SelectValue placeholder="Select a voice" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {voices.map((id) => (
+                          <SelectItem key={id} value={id}>
+                            {id}
+                          </SelectItem>
+                        ))}
+                        <SelectItem value={CUSTOM}>Custom voice…</SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="shrink-0"
+                    title={previewingKey === `main:${provider}:${voice}` ? 'Stop preview' : 'Preview selected voice'}
+                    disabled={!voice || voice === CUSTOM}
+                    onClick={() => void previewVoice(`main:${provider}:${voice}`, voice)}
+                  >
+                    {previewingKey === `main:${provider}:${voice}` ? (
+                      <Square className="size-4" />
+                    ) : (
+                      <Volume2 className="size-4" />
+                    )}
+                  </Button>
+                </div>
                 {voice === CUSTOM ? (
                   <Input
                     aria-label="Custom voice"
@@ -358,6 +595,37 @@ function StudioView() {
                   />
                 ) : null}
               </Field>
+
+              {provider === 'piper' ? (
+                <Field>
+                  <FieldLabel>Piper local voices</FieldLabel>
+                  <PiperVoicesPanel
+                    data={piperVoicesQuery.data}
+                    isLoading={piperVoicesQuery.isLoading}
+                    isFetching={piperVoicesQuery.isFetching}
+                    fullLibrary={piperFullLibrary}
+                    onToggleFullLibrary={setPiperFullLibrary}
+                    onRefresh={() => void piperVoicesQuery.refetch()}
+                    onRefreshInventory={() => refreshPiperInventory.mutate(piperFullLibrary)}
+                    onDownload={(names) => void onPiperDownload(names)}
+                    downloadingKey={downloadingPiper}
+                    selectedVoice={voice}
+                    onPickVoice={(name) => {
+                      setVoice(name)
+                      setModel(name)
+                    }}
+                    onPreview={(v) =>
+                      void previewVoice(
+                        `piper:${v.name}`,
+                        v.installed_path ?? v.local?.path ?? v.name,
+                        'piper',
+                        language,
+                      )
+                    }
+                    previewingKey={previewingKey}
+                  />
+                </Field>
+              ) : null}
 
               <div className="grid gap-4 md:grid-cols-2">
                 <Field>
@@ -377,6 +645,44 @@ function StudioView() {
                     </SelectContent>
                   </Select>
                 </Field>
+                <Field>
+                  <FieldLabel htmlFor="tts-bridge">Zolai bridge</FieldLabel>
+                  <Select value={bridge} onValueChange={setBridge}>
+                    <SelectTrigger id="tts-bridge">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="auto">
+                          {provider === 'piper' ? 'Auto (IPA for English voices)' : 'Auto (verbatim)'}
+                        </SelectItem>
+                        {provider === 'piper' ? (
+                          <>
+                            <SelectItem value="on">IPA phonemes (on)</SelectItem>
+                            <SelectItem value="off">Off (raw text)</SelectItem>
+                          </>
+                        ) : (
+                          <>
+                            <SelectItem value="respell">Respell (English-style)</SelectItem>
+                            <SelectItem value="off">Off (verbatim)</SelectItem>
+                          </>
+                        )}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                {provider === 'piper' && bridge !== 'off' ? (
+                  <Field>
+                    <FieldLabel htmlFor="tts-tone" className="flex items-center gap-2 font-normal">
+                      <Switch
+                        id="tts-tone"
+                        checked={tone === 'stress'}
+                        onCheckedChange={(checked) => setTone(checked ? 'stress' : 'off')}
+                      />
+                      Tone ≈ stress
+                    </FieldLabel>
+                  </Field>
+                ) : null}
                 {activeProvider?.hosted && provider === 'openrouter' ? (
                   <Field>
                     <FieldLabel htmlFor="tts-base-url">Base URL</FieldLabel>
@@ -389,12 +695,6 @@ function StudioView() {
                   </Field>
                 ) : null}
               </div>
-
-              <Field orientation="horizontal">
-                <FieldLabel htmlFor="tts-dry-run">Dry run</FieldLabel>
-                <Switch id="tts-dry-run" checked={dryRun} onCheckedChange={setDryRun} />
-                <FieldDescription>No audio, no key required.</FieldDescription>
-              </Field>
             </FieldGroup>
           </CardContent>
           <CardFooter className="flex flex-wrap items-center gap-3">
@@ -402,6 +702,14 @@ function StudioView() {
               {busy ? <Spinner /> : null}
               {dryRun ? 'Build plan' : 'Synthesize'}
             </Button>
+            <FieldLabel htmlFor="tts-dry-run" className="flex items-center gap-2 font-normal">
+              <Switch
+                id="tts-dry-run"
+                checked={dryRun}
+                onCheckedChange={(checked) => setDryRun(Boolean(checked))}
+              />
+              Dry run
+            </FieldLabel>
             {activeProvider ? (
               <Badge variant={activeProvider.key_present ? 'secondary' : 'outline'}>
                 {activeProvider.hosted
@@ -463,6 +771,9 @@ function StudioView() {
                   </Fact>
                 ) : null}
                 {result.run ? <Fact label="Format">{result.run.format ?? '—'}</Fact> : null}
+                {result.run && typeof result.run.metadata?.bridge === 'string' ? (
+                  <Fact label="Bridge">{String(result.run.metadata.bridge)}</Fact>
+                ) : null}
                 {result.run ? (
                   <Fact label="Audio">{formatDuration(result.run.duration_seconds)}</Fact>
                 ) : null}
@@ -554,115 +865,13 @@ function StudioView() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Capture & history</CardTitle>
-          <CardDescription>
-            Mic/upload files stay in local storage with a metadata sidecar. Nothing is
-            transmitted by this UI.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <div className="flex flex-wrap items-end gap-3">
-            <Field className="min-w-56 flex-1">
-              <FieldLabel htmlFor="rec-note">Recording note</FieldLabel>
-              <Input
-                id="rec-note"
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-                placeholder="Optional consent / context note"
-              />
-            </Field>
-            <input
-              ref={fileRef}
-              aria-label="Audio file"
-              className="text-muted-foreground text-sm"
-              type="file"
-              accept="audio/*"
-              onChange={(event) => void onUpload(event.target.files?.[0])}
-            />
-          </div>
-          <Separator />
-          <Tabs defaultValue="runs">
-            <TabsList>
-              <TabsTrigger value="runs">Runs</TabsTrigger>
-              <TabsTrigger value="recordings">Recordings</TabsTrigger>
-            </TabsList>
-            <TabsContent value="runs">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>ID</TableHead>
-                    <TableHead>Provider</TableHead>
-                    <TableHead>Voice</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Created</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {runs.map((item) => (
-                    <TableRow key={item.id}>
-                      <TableCell className="font-medium">{item.id}</TableCell>
-                      <TableCell>{item.provider}</TableCell>
-                      <TableCell className="max-w-48 truncate">{item.voice}</TableCell>
-                      <TableCell>
-                        <Badge variant={item.ok ? 'secondary' : 'destructive'}>
-                          {item.ok ? 'ok' : 'failed'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground text-xs">
-                        {item.created_at}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                  {runs.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-muted-foreground">
-                        No synthesis runs yet.
-                      </TableCell>
-                    </TableRow>
-                  ) : null}
-                </TableBody>
-              </Table>
-            </TabsContent>
-            <TabsContent value="recordings">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>ID</TableHead>
-                    <TableHead>Source</TableHead>
-                    <TableHead>Note</TableHead>
-                    <TableHead>Format</TableHead>
-                    <TableHead>Bytes</TableHead>
-                    <TableHead>Created</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {recordings.map((item) => (
-                    <TableRow key={item.id}>
-                      <TableCell className="font-medium">{item.id}</TableCell>
-                      <TableCell className="max-w-48 truncate">{item.source}</TableCell>
-                      <TableCell className="max-w-48 truncate">{item.note}</TableCell>
-                      <TableCell>{item.format}</TableCell>
-                      <TableCell>{item.bytes}</TableCell>
-                      <TableCell className="text-muted-foreground text-xs">
-                        {item.created_at}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                  {recordings.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-muted-foreground">
-                        No recordings yet.
-                      </TableCell>
-                    </TableRow>
-                  ) : null}
-                </TableBody>
-              </Table>
-            </TabsContent>
-          </Tabs>
-        </CardContent>
-      </Card>
+      <HistoryPanel
+        runs={runs}
+        recordings={recordings}
+        onUpload={onUpload}
+        onRefresh={onHistoryRefresh}
+        refreshing={historyRefreshing}
+      />
     </div>
   )
 }
@@ -684,56 +893,81 @@ export default function App() {
   const providers = meta.data?.providers ?? []
 
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-7xl flex-col gap-6 p-4 md:p-8">
-      <Toaster />
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-3xl font-semibold tracking-tight">Zolai TTS Studio</h1>
-          <p className="text-muted-foreground text-sm">
-            Local research studio for Tedim Zolai speech synthesis. Catalogs, voices, costs and
-            recordings come from the studio API; keys stay in memory.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={health.data?.ok ? 'secondary' : 'destructive'}>
-            {health.data?.ok ? 'API online' : 'API offline'}
-          </Badge>
-          <Badge variant="outline">{health.isPending ? 'checking…' : `v${health.data?.version ?? ''}`}</Badge>
-          <ThemeToggle />
-        </div>
-      </header>
-
-      <div className="grid gap-6 lg:grid-cols-[13rem_minmax(0,1fr)]">
-        <nav className="flex flex-row gap-1 lg:flex-col">
-          {NAV.map((item) => (
-            <Button
-              key={item.value}
-              variant={view === item.value ? 'secondary' : 'ghost'}
-              className="justify-start"
-              onClick={() => setView(item.value)}
-            >
-              <item.icon className="size-4" />
-              {item.label}
-            </Button>
-          ))}
-          <Separator className="my-2 hidden lg:block" />
-          <div className="hidden flex-col gap-1 text-xs text-muted-foreground lg:flex">
+    <TooltipProvider>
+      <SidebarProvider>
+        <Sidebar collapsible="icon">
+          <SidebarHeader className="gap-3 p-4">
+            <div className="flex items-center gap-2 overflow-hidden">
+              <div className="bg-primary text-primary-foreground flex size-8 shrink-0 items-center justify-center rounded-lg">
+                <AudioLines className="size-4" />
+              </div>
+              <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
+                <span className="truncate text-sm font-semibold">Zolai TTS</span>
+                <span className="text-muted-foreground truncate text-xs">Studio</span>
+              </div>
+            </div>
+          </SidebarHeader>
+          <SidebarContent>
+            <SidebarGroup>
+              <SidebarGroupLabel>Workspace</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {NAV.map((item) => (
+                    <SidebarMenuItem key={item.value}>
+                      <SidebarMenuButton
+                        isActive={view === item.value}
+                        tooltip={item.label}
+                        onClick={() => setView(item.value)}
+                      >
+                        <item.icon />
+                        <span>{item.label}</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </SidebarContent>
+          <SidebarSeparator />
+          <SidebarFooter className="p-4 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
             <p>db: {health.data?.database?.dialect ?? '—'}</p>
             <p>audio: {health.data?.storage?.active ?? '—'}</p>
             <p>{meta.data ? `${meta.data.counts?.runs ?? 0} runs` : ''}</p>
+          </SidebarFooter>
+        </Sidebar>
+        <SidebarInset>
+          <Toaster />
+          <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-4 md:px-6">
+            <div className="flex min-w-0 items-center gap-3">
+              <SidebarTrigger className="-ml-1" />
+              <div className="min-w-0 flex flex-col gap-0.5">
+                <h1 className="truncate text-xl font-semibold tracking-tight md:text-2xl">Zolai TTS Studio</h1>
+                <p className="text-muted-foreground hidden text-sm sm:block">
+                  Local research studio for Tedim Zolai speech synthesis.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={health.data?.ok ? 'secondary' : 'destructive'}>
+                {health.data?.ok ? 'API online' : 'API offline'}
+              </Badge>
+              <Badge variant="outline">{health.isPending ? 'checking…' : `v${health.data?.version ?? ''}`}</Badge>
+              <ThemeToggle />
+            </div>
+          </header>
+          <div className="flex-1 p-4 md:p-6">
+            <main className="mx-auto min-w-0 w-full max-w-7xl">
+              {view === 'studio' ? <StudioView /> : null}
+              {view === 'review' ? <ReviewPanel /> : null}
+              {view === 'contribute' ? (
+                <ContributePanel languages={meta.data?.languages ?? []} />
+              ) : null}
+              {view === 'cost' ? <CostPanel /> : null}
+              {view === 'settings' ? <SettingsPanel providers={providers} /> : null}
+            </main>
           </div>
-        </nav>
-
-        <main className="min-w-0">
-          {view === 'studio' ? <StudioView /> : null}
-          {view === 'review' ? <ReviewPanel /> : null}
-          {view === 'contribute' ? (
-            <ContributePanel languages={meta.data?.languages ?? []} />
-          ) : null}
-          {view === 'cost' ? <CostPanel /> : null}
-          {view === 'settings' ? <SettingsPanel providers={providers} /> : null}
-        </main>
-      </div>
-    </div>
+        </SidebarInset>
+      </SidebarProvider>
+    </TooltipProvider>
   )
 }

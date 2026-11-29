@@ -30,7 +30,7 @@ def test_health_lists_dynamic_providers(client: TestClient) -> None:
     assert res.status_code == 200
     body = res.json()
     assert body["ok"] is True
-    assert set(body["providers"]) >= {"piper", "gemini", "openrouter"}
+    assert set(body["providers"]) >= {"piper", "gemini", "openrouter", "mms"}
 
 
 def test_providers_payload_is_registry_driven(client: TestClient) -> None:
@@ -39,6 +39,8 @@ def test_providers_payload_is_registry_driven(client: TestClient) -> None:
     providers = {p["name"]: p for p in res.json()["providers"]}
     assert providers["piper"]["voice_kind"] == "path"
     assert providers["piper"]["hosted"] is False
+    assert providers["mms"]["voice_kind"] == "model"
+    assert providers["mms"]["hosted"] is False
     assert providers["gemini"]["hosted"] is True
     assert "key_present" in providers["gemini"]
 

@@ -1,7 +1,8 @@
 """Model/config resolution for TTS providers.
 
-Precedence: CLI args > config YAML > environment > defaults.
-No network calls. API keys are checked for presence only; values never returned.
+Precedence: CLI args > config YAML > environment > zolai-core admin rows
+(``apply_core_overrides``) > defaults. No network calls. API keys are checked
+for presence only; values never returned.
 """
 
 from __future__ import annotations
@@ -36,11 +37,19 @@ PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
         "response_format": "mp3",
         "language": "en",
     },
+    "mms": {
+        "model": "facebook/mms-tts-ctd",
+        "base_url": None,
+        "api_key_envs": (),
+        "response_format": "wav",
+        "language": "ctd",
+    },
 }
 
 _PROVIDER_ENV_KEYS = {
     "gemini": ("ZOLAI_TTS_GEMINI_MODEL", "GEMINI_MODEL"),
     "openrouter": ("ZOLAI_TTS_OPENROUTER_MODEL", "OPENROUTER_MODEL"),
+    "mms": ("ZOLAI_TTS_MMS_MODEL", "MMS_MODEL"),
 }
 _PROVIDER_BASE_URL_KEYS = {
     "gemini": ("ZOLAI_TTS_GEMINI_BASE_URL",),
@@ -49,10 +58,38 @@ _PROVIDER_BASE_URL_KEYS = {
 _PROVIDER_VOICE_KEYS = {
     "openrouter": ("ZOLAI_TTS_OPENROUTER_VOICE", "OPENROUTER_VOICE"),
     "gemini": ("ZOLAI_TTS_GEMINI_VOICE",),
+    "mms": ("ZOLAI_TTS_MMS_MODEL", "MMS_MODEL"),
 }
 _PROVIDER_FORMAT_KEYS = {
     "openrouter": ("ZOLAI_TTS_OPENROUTER_RESPONSE_FORMAT",),
 }
+
+# ---------------------------------------------------------------- core overrides
+# Settings synced from zolai-core (/api/v1/admin/ai-providers). Precedence:
+# CLI args > config YAML > environment > core > defaults. An empty dict means
+# "no core connection" and the env/default layers apply unchanged.
+_CORE_OVERRIDES: dict[str, dict[str, Any]] = {}
+
+
+def apply_core_overrides(overrides: dict[str, dict[str, Any]] | None) -> dict[str, dict[str, Any]]:
+    """Install the core-synced provider overrides (module-wide cache).
+
+    Called by the server (Settings → sync, startup) and the CLI
+    (``zolai-tts core sync``). Returns the installed mapping for reporting.
+    """
+    global _CORE_OVERRIDES
+    _CORE_OVERRIDES = dict(overrides or {})
+    return dict(_CORE_OVERRIDES)
+
+
+def core_overrides() -> dict[str, dict[str, Any]]:
+    """Current core-synced overrides (read-only view)."""
+    return dict(_CORE_OVERRIDES)
+
+
+def _core_get(provider: str, key: str) -> Any:
+    entry = _CORE_OVERRIDES.get(provider) or {}
+    return entry.get(key)
 
 
 def _first_nonempty(*values: Any) -> Any:
@@ -110,12 +147,14 @@ def resolve_audio_config(
         cli.get("model"),
         cfg.get("model"),
         _env_first_from(model_env_names, env_map),
+        _core_get(provider, "model"),
         defaults.get("model"),
     )
     base_url = _first_nonempty(
         cli.get("base_url"),
         cfg.get("base_url"),
         _env_first_from(base_url_env_names, env_map),
+        _core_get(provider, "base_url"),
         defaults.get("base_url"),
     )
     voice = _first_nonempty(

@@ -48,7 +48,6 @@ import json
 import os
 import re
 import sqlite3
-import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -75,10 +74,11 @@ def resolve_db_path() -> Path:
 
 
 def open_db() -> sqlite3.Connection:
-    if (os.environ.get("ZOLAI_POSTGRES_URL") or os.environ.get("ZOLAI_PG_URL", "")):
+    if os.environ.get("ZOLAI_POSTGRES_URL") or os.environ.get("ZOLAI_PG_URL", ""):
         raise SystemExit(
             "Postgres is configured; this indexer reads sqlite. Run it against "
-            "the sqlite file, or route lookups through zolai-core's dictionary API.")
+            "the sqlite file, or route lookups through zolai-core's dictionary API."
+        )
     path = resolve_db_path()
     if not path.exists():
         raise SystemExit(f"core database not found: {path}")
@@ -88,21 +88,34 @@ def open_db() -> sqlite3.Connection:
 
 
 def _has(conn: sqlite3.Connection, table: str) -> bool:
-    return bool(conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+    )
 
 
 # ── DB attestations ──────────────────────────────────────────────────────────
+
 
 def dict_exact(conn, term: str) -> list[dict[str, Any]]:
     if not _has(conn, "dictionary"):
         return []
     rows = conn.execute(
         "SELECT zolai, english, english_clean, pos, source FROM dictionary "
-        "WHERE LOWER(zolai) = LOWER(?)", (term,)).fetchall()
-    return [{"source": f"dictionary:{r['source'] or '?'}", "field": "english",
-             "zolai": r["zolai"], "gloss": (r["english_clean"] or r["english"] or "").strip(),
-             "pos": r["pos"] or ""} for r in rows]
+        "WHERE LOWER(zolai) = LOWER(?)",
+        (term,),
+    ).fetchall()
+    return [
+        {
+            "source": f"dictionary:{r['source'] or '?'}",
+            "field": "english",
+            "zolai": r["zolai"],
+            "gloss": (r["english_clean"] or r["english"] or "").strip(),
+            "pos": r["pos"] or "",
+        }
+        for r in rows
+    ]
 
 
 def dict_senses(conn, term: str) -> list[dict[str, Any]]:
@@ -113,10 +126,19 @@ def dict_senses(conn, term: str) -> list[dict[str, Any]]:
         "SELECT m.zolai, m.meaning_en, m.pos, m.source, m.is_primary, m.example_zo "
         "FROM dictionary_meanings m JOIN dictionary d ON d.id = m.dictionary_id "
         "WHERE LOWER(d.zolai) = LOWER(?) ORDER BY m.is_primary DESC LIMIT 8",
-        (term,)).fetchall()
-    return [{"source": f"dictionary_meanings:{r['source'] or '?'}", "field": "meaning_en",
-             "zolai": r["zolai"], "gloss": (r["meaning_en"] or "").strip(),
-             "pos": r["pos"] or "", "example": r["example_zo"] or ""} for r in rows]
+        (term,),
+    ).fetchall()
+    return [
+        {
+            "source": f"dictionary_meanings:{r['source'] or '?'}",
+            "field": "meaning_en",
+            "zolai": r["zolai"],
+            "gloss": (r["meaning_en"] or "").strip(),
+            "pos": r["pos"] or "",
+            "example": r["example_zo"] or "",
+        }
+        for r in rows
+    ]
 
 
 def reverse_index(conn, gloss: str) -> list[dict[str, Any]]:
@@ -125,8 +147,10 @@ def reverse_index(conn, gloss: str) -> list[dict[str, Any]]:
         return []
     out = []
     for r in conn.execute(
-            "SELECT headword, translations, pos, source FROM dictionary_en_zo "
-            "WHERE LOWER(headword) = LOWER(?) LIMIT 5", (gloss,)).fetchall():
+        "SELECT headword, translations, pos, source FROM dictionary_en_zo "
+        "WHERE LOWER(headword) = LOWER(?) LIMIT 5",
+        (gloss,),
+    ).fetchall():
         try:
             vals = json.loads(r["translations"] or "[]")
         except (ValueError, TypeError):
@@ -134,29 +158,46 @@ def reverse_index(conn, gloss: str) -> list[dict[str, Any]]:
         for v in vals if isinstance(vals, list) else []:
             v = str(v).strip()
             if v:
-                out.append({"source": f"dictionary_en_zo:{r['source'] or '?'}",
-                            "field": "translations", "zolai": v,
-                            "gloss": r["headword"], "pos": r["pos"] or ""})
+                out.append(
+                    {
+                        "source": f"dictionary_en_zo:{r['source'] or '?'}",
+                        "field": "translations",
+                        "zolai": v,
+                        "gloss": r["headword"],
+                        "pos": r["pos"] or "",
+                    }
+                )
     return out
 
 
 def vocab_tables(conn, term: str) -> list[dict[str, Any]]:
     out = []
-    for table, zo, en in (("vocabulary", "headword", "english"),
-                          ("zolai_vocabulary", "zolai", "english")):
+    for table, zo, en in (
+        ("vocabulary", "headword", "english"),
+        ("zolai_vocabulary", "zolai", "english"),
+    ):
         if not _has(conn, table):
             continue
         for r in conn.execute(
-                f"SELECT {zo} AS z, {en} AS e FROM {table} "
-                f"WHERE LOWER({zo}) = LOWER(?) LIMIT 3", (term,)).fetchall():
-            out.append({"source": table, "field": en, "zolai": r["z"],
-                        "gloss": (r["e"] or "").strip(), "pos": ""})
+            f"SELECT {zo} AS z, {en} AS e FROM {table} WHERE LOWER({zo}) = LOWER(?) LIMIT 3",
+            (term,),
+        ).fetchall():
+            out.append(
+                {
+                    "source": table,
+                    "field": en,
+                    "zolai": r["z"],
+                    "gloss": (r["e"] or "").strip(),
+                    "pos": "",
+                }
+            )
     return out
 
 
 # ── Wiki attestations ────────────────────────────────────────────────────────
 
 _ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*([ABC]\d)\s*\|$")
+
 
 def _is_token(val: str, needle: str) -> bool:
     """True when ``needle`` is a whole word in a wordlist cell.
@@ -187,12 +228,20 @@ def wiki_wordlist(term: str, *, by_gloss: bool = False) -> list[dict[str, Any]]:
                 continue
         elif not _is_token(val, needle):
             continue
-        out.append({"source": f"wiki:wordlist_master[{level}]", "field": key,
-                    "zolai": val, "gloss": key, "pos": level})
+        out.append(
+            {
+                "source": f"wiki:wordlist_master[{level}]",
+                "field": key,
+                "zolai": val,
+                "gloss": key,
+                "pos": level,
+            }
+        )
     return out
 
 
 _PHRASE_ROW = re.compile(r"^\|\s*`?([^|`]+?)`?\s*\|\s*`?([^|`]+?)`?\s*\|\s*([^|]*?)\s*\|$")
+
 
 def wiki_phrases(needle: str) -> list[dict[str, Any]]:
     """Daily/Festival phrase tables in the culture file, plus any md line."""
@@ -213,16 +262,30 @@ def wiki_phrases(needle: str) -> list[dict[str, Any]]:
                 if m:
                     a, b, c = (g.strip() for g in m.groups())
                     # which side is Zolai? the backticked/latin-orthography one
-                    out.append({"source": f"wiki:{f.relative_to(WIKI)}:{i}",
-                                "field": c or "phrase", "zolai": b, "gloss": a, "pos": ""})
+                    out.append(
+                        {
+                            "source": f"wiki:{f.relative_to(WIKI)}:{i}",
+                            "field": c or "phrase",
+                            "zolai": b,
+                            "gloss": a,
+                            "pos": "",
+                        }
+                    )
                 else:
-                    out.append({"source": f"wiki:{f.relative_to(WIKI)}:{i}",
-                                "field": "raw", "zolai": line.strip()[:160],
-                                "gloss": "", "pos": ""})
+                    out.append(
+                        {
+                            "source": f"wiki:{f.relative_to(WIKI)}:{i}",
+                            "field": "raw",
+                            "zolai": line.strip()[:160],
+                            "gloss": "",
+                            "pos": "",
+                        }
+                    )
     return out
 
 
 # ── Aggregation ──────────────────────────────────────────────────────────────
+
 
 def _clean(gloss: str) -> str:
     """Normalise a gloss so equivalent senses compare equal.
@@ -240,8 +303,9 @@ def _clean(gloss: str) -> str:
             vals = None
         if isinstance(vals, list) and vals:
             g = str(vals[0]).strip()
-    g = re.sub(r"^\(?\s*(n|v|adj|adv|prep|conj|pron|pt|det|interj|a)\.?\s*\)?\s*",
-               "", g, flags=re.I)
+    g = re.sub(
+        r"^\(?\s*(n|v|adj|adv|prep|conj|pron|pt|det|interj|a)\.?\s*\)?\s*", "", g, flags=re.I
+    )
     g = re.sub(r",?\s*\d+\s*$", "", g)
     return g.strip(" .;:").strip()
 
@@ -268,10 +332,15 @@ def attestations(conn: sqlite3.Connection, term: str) -> dict[str, Any]:
     senses = []
     for gl, rows in by_gloss.items():
         srcs = {r["source"] for r in rows}
-        status = ("corroborated" if len(srcs) >= 2
-                  else "single" if len(srcs) == 1 else "conflict")
-        senses.append({"gloss": gl, "sources": sorted(srcs), "status": status,
-                       "words": sorted({r["zolai"] for r in rows})})
+        status = "corroborated" if len(srcs) >= 2 else "single" if len(srcs) == 1 else "conflict"
+        senses.append(
+            {
+                "gloss": gl,
+                "sources": sorted(srcs),
+                "status": status,
+                "words": sorted({r["zolai"] for r in rows}),
+            }
+        )
     senses.sort(key=lambda s: (s["status"] != "corroborated", s["gloss"]))
 
     # Homograph detection: the same headword glossing differently per source.
@@ -282,15 +351,14 @@ def attestations(conn: sqlite3.Connection, term: str) -> dict[str, Any]:
         "senses": senses,
         "artifacts": artifacts,
         "distinct_glosses": sorted(distinct),
-        "status": ("absent" if not senses
-                   else "conflict" if conflict
-                   else senses[0]["status"]),
+        "status": ("absent" if not senses else "conflict" if conflict else senses[0]["status"]),
         "best_gloss": senses[0]["gloss"] if senses else None,
         "best_sources": senses[0]["sources"] if senses else [],
     }
 
 
 # ── Numeral derivation (worked example of "learn from the corpus") ────────────
+
 
 def derive_numerals(conn: sqlite3.Connection) -> int:
     """Rebuild the numeral system from attested compounds, printing the evidence.
@@ -301,8 +369,7 @@ def derive_numerals(conn: sqlite3.Connection) -> int:
     """
     print("=== cardinals attested in the corpus ===")
     cardinals: dict[str, str] = {}
-    for g in ("one", "two", "three", "four", "five", "six", "seven",
-              "eight", "nine", "ten"):
+    for g in ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"):
         rev = reverse_index(conn, g)
         wl = [w for w in wiki_wordlist(g, by_gloss=True)]
         words = {r["zolai"] for r in rev if re.fullmatch(r"[a-z']{2,9}", r["zolai"] or "")}
@@ -319,8 +386,19 @@ def derive_numerals(conn: sqlite3.Connection) -> int:
         for w in wiki_wordlist(g, by_gloss=True):
             print(f"  {g:9s} = {w['zolai']}   [{w['source']}]")
     print("\n=== arithmetic vocabulary ===")
-    for g in ("add", "subtract", "minus", "plus", "equal", "remain",
-              "from", "take", "count", "number", "hundred"):
+    for g in (
+        "add",
+        "subtract",
+        "minus",
+        "plus",
+        "equal",
+        "remain",
+        "from",
+        "take",
+        "count",
+        "number",
+        "hundred",
+    ):
         for w in wiki_wordlist(g, by_gloss=True)[:1]:
             print(f"  {g:9s} = {w['zolai']}")
     print("\nDerived (from the rows above, not from prior knowledge):")
@@ -349,8 +427,7 @@ def main() -> int:
         for t in args.terms:
             results[t] = attestations(conn, t)
         if args.phrase:
-            results["__phrase__"] = {"phrase": args.phrase,
-                                     "wiki": wiki_phrases(args.phrase)}
+            results["__phrase__"] = {"phrase": args.phrase, "wiki": wiki_phrases(args.phrase)}
     finally:
         conn.close()
 
@@ -372,7 +449,7 @@ def main() -> int:
         for a in r["artifacts"][:3]:
             print(f"   ! {a}")
         if r["status"] == "absent":
-            print("   → UI must render \"unverified — linguist review\"")
+            print('   → UI must render "unverified — linguist review"')
     return 0
 
 

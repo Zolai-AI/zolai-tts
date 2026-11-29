@@ -1,0 +1,49 @@
+# Words appearing in zolai-tts studio strings, one per line.
+# Consumed by scripts/learn_from_parallel.py and scripts/verify_glosses.py.
+# Kept as data so adding a studio prompt means adding a line, not editing code.
+
+# Greetings prompt (currently unattested as written)
+kamsinlo
+naam
+kongzong
+hi
+
+# Wiki-attested greeting/how-are-you: "Na dam hiam?" / "Ka dam hi."
+na
+dam
+hiam
+ka
+
+# Numbers prompt — cardinals
+khat
+nih
+thum
+li
+nga
+guk
+sagih
+giat
+kua
+sawm
+nambat
+
+# Arithmetic vocabulary (for the composition rules)
+gawm
+pan
+dawk
+leng
+ngah
+leh
+kikal
+
+# Family prompt
+pa
+khoi
+natthang
+thinthing
+
+# Market prompt
+kongsia
+tlang
+tam
+aw

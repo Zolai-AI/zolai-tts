@@ -101,8 +101,9 @@ export function useSettingsQuery() {
 
 export interface SettingsPatch {
   tier_policy?: Record<string, string>
+  price_filter?: Record<string, string>
   budget?: Partial<BudgetLimits>
-  storage?: { preferred: 'local' | 'r2' | 'auto' }
+  storage?: { preferred: 'local' | 'r2' | 's3' | 'auto' }
 }
 
 export function useSaveSettingsMutation() {
@@ -200,5 +201,45 @@ export function useSetContributionStatusMutation() {
         queryClient.invalidateQueries({ queryKey: queryKeys.meta }),
       ])
     },
+  })
+}
+
+/** Piper ONNX voices: official English set, or the full upstream library. */
+export function usePiperVoicesQuery(enabled = true, all = false) {
+  return useQuery({
+    queryKey: queryKeys.piperVoices(all),
+    queryFn: () => api.piperVoices(all),
+    enabled,
+    staleTime: 60_000,
+  })
+}
+
+export function useRefreshPiperInventoryMutation() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (all: boolean) => api.piperVoices(all, true),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['piper-voices'] })
+    },
+  })
+}
+
+export function useDownloadPiperVoicesMutation(handlers?: {
+  onSuccess?: (data: import('@/lib/types').PiperDownloadResult) => void
+  onError?: (error: Error) => void
+}) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: { name?: string; names?: string[] } = {}) => api.downloadPiperVoices(payload),
+    onSuccess: async (data) => {
+      handlers?.onSuccess?.(data)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['piper-voices'] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.catalog('piper') }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.meta }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.providers }),
+      ])
+    },
+    onError: (error: Error) => handlers?.onError?.(error),
   })
 }

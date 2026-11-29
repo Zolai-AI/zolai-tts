@@ -64,6 +64,9 @@ export interface ModelInfo {
   formats: string[]
   tier: string
   limits: Record<string, unknown>
+  pricing?: Record<string, unknown>
+  context_length?: number | null
+  description?: string
 }
 
 export interface Catalog {
@@ -78,6 +81,8 @@ export interface Catalog {
   key_present: boolean
   tier_filter: string
   tier_policy: string
+  price_filter?: string
+  price_policy?: string
   details?: Record<string, unknown>
 }
 
@@ -212,6 +217,11 @@ export interface SynthesizeRequest {
   base_url?: string | null
   out_name?: string | null
   dry_run: boolean
+  note?: string
+  /** English-voice Zolai bridge: auto | on | off (piper) / auto | respell | off (hosted). */
+  bridge?: string | null
+  /** Tone approximation for the bridge: off | stress. */
+  tone?: string | null
 }
 
 export interface SynthesizeResponse {
@@ -261,6 +271,7 @@ export interface StorageInfo {
 export interface SettingsResponse {
   ok: true
   tier_policy: Record<string, string>
+  price_filter?: Record<string, string>
   budget: BudgetLimits
   storage: StorageInfo
   database: DatabaseInfo
@@ -268,32 +279,47 @@ export interface SettingsResponse {
 
 export interface UsageProviderRow {
   provider: string
+  model?: string
+  model_slug?: string
   tier: string
   calls: number
   characters: number
-  audio_seconds: number
+  audio_seconds?: number
   cost_usd: number
   /** Paid calls with no published price — spend here is a floor, not zero. */
+  unpriced?: number
   unpriced_calls: number
 }
 
 export interface UsageModelRow {
   provider: string
   model: string
-  tier: string
+  model_slug?: string
+  tier?: string
   calls: number
+  characters: number
+  audio_seconds?: number
   cost_usd: number
+  unpriced?: number
   unpriced_calls: number
 }
 
 export interface UsageResponse {
   ok: true
-  window_days: number
+  window_days?: number
+  days?: number
+  since?: string
+  calls?: number
+  characters?: number
+  audio_seconds?: number
+  total_usd?: number | null
+  unpriced?: number
   totals: {
     calls: number
     characters: number
     audio_seconds: number
     cost_usd: number
+    priced_usd?: number
     unpriced_calls: number
   }
   by_provider: UsageProviderRow[]
@@ -301,5 +327,55 @@ export interface UsageResponse {
   budget: BudgetLimits
   spend_today_usd: number
   spend_month_usd: number
-  generated_at: string
+  generated_at?: string
+}
+
+export interface PiperVoiceLocal {
+  path: string
+  bytes: number
+  language?: string | null
+  sample_rate?: number | null
+  num_speakers?: number | null
+}
+
+export interface PiperVoice {
+  name: string
+  locale: string
+  lang: string
+  speaker: string
+  quality: string
+  approx_bytes: number
+  tier: string
+  limit_note: string
+  upstream: string
+  installed: boolean
+  installed_path?: string | null
+  local: PiperVoiceLocal | null
+}
+
+export interface PiperVoicesStatus {
+  ok: boolean
+  voices_dir: string
+  upstream: string
+  upstream_as_of: string
+  tedim_note: string
+  default_set: string[]
+  voices: PiperVoice[]
+  installed_count: number
+  total_count: number
+  languages?: string[]
+  inventory_source?: string
+  inventory_fetched_at?: number
+}
+
+export interface PiperDownloadResult {
+  ok: boolean
+  all_ok?: boolean
+  voice?: string
+  downloaded?: Record<string, number>
+  skipped?: string
+  error?: string
+  local?: PiperVoiceLocal | null
+  status?: PiperVoicesStatus
+  results?: PiperDownloadResult[]
 }

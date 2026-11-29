@@ -13,6 +13,8 @@ import type {
   SynthesizeRequest,
   SynthesizeResponse,
   UsageResponse,
+  PiperDownloadResult,
+  PiperVoicesStatus,
 } from './types'
 
 export class ApiError extends Error {
@@ -34,7 +36,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
   })
   const body = (await response.json().catch(() => ({}))) as Record<string, unknown>
-  if (!response.ok || body.ok === false) {
+  // Catalog fetches can return a usable payload with ok=false (e.g. curated
+  // fallbacks when a provider key/runtime isn't configured yet). Surface the
+  // catalog itself instead of treating it as a request failure.
+  const payloadWithWarning = response.ok && body.ok === false && 'catalog' in body
+  if (!response.ok || (body.ok === false && !payloadWithWarning)) {
     throw new ApiError(
       String(body.error ?? `Request failed (${response.status})`),
       response.status,
@@ -77,8 +83,9 @@ export const api = {
   settings: () => request<SettingsResponse>('/api/settings'),
   saveSettings: (patch: {
     tier_policy?: Record<string, string>
+    price_filter?: Record<string, string>
     budget?: Partial<BudgetLimits>
-    storage?: { preferred: 'local' | 'r2' | 'auto' }
+    storage?: { preferred: 'local' | 'r2' | 's3' | 'auto' }
   }) => request<{ ok: true; changed: string[] }>('/api/settings', { method: 'POST', body: JSON.stringify(patch) }),
   usage: (days = 30) => request<UsageResponse>(`/api/usage?days=${days}`),
   refreshCatalogs: (providers?: string[]) =>
@@ -101,6 +108,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ status }),
     }),
+
+  // Piper local voices (official ONNX library; all=true fetches the full
+  // multi-language upstream inventory)
+  piperVoices: (all = false, refresh = false) =>
+    request<PiperVoicesStatus>(
+      `/api/piper/voices${all || refresh ? `?all=${all ? 1 : 0}&refresh=${refresh ? 1 : 0}` : ''}`,
+    ),
+  downloadPiperVoices: (payload: { name?: string; names?: string[] } = {}) =>
+    request<PiperDownloadResult>('/api/piper/voices/download', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 }
 
 export const queryKeys = {
@@ -115,6 +134,7 @@ export const queryKeys = {
   usage: ['usage'] as const,
   reviews: ['reviews'] as const,
   contributions: ['contributions'] as const,
+  piperVoices: (all = false) => ['piper-voices', all] as const,
 }
 
 /** Format helpers shared by the studio panels. */

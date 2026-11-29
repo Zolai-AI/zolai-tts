@@ -16,12 +16,25 @@ _ALLOWED_ENV_NAMES = frozenset(
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "OPENROUTER_API_KEY",
+        # zolai-core platform key (member/admin scopes)
+        "ZOLAI_API_KEY",
+        # Cloudflare R2 / S3-compatible
         "ZOLAI_TTS_R2_BUCKET",
         "ZOLAI_TTS_R2_ACCOUNT_ID",
         "ZOLAI_TTS_R2_ACCESS_KEY_ID",
         "ZOLAI_TTS_R2_SECRET_ACCESS_KEY",
         "ZOLAI_TTS_R2_REGION",
         "ZOLAI_TTS_R2_ENDPOINT_URL",
+        # Generic S3
+        "ZOLAI_TTS_S3_BUCKET",
+        "ZOLAI_TTS_S3_REGION",
+        "ZOLAI_TTS_S3_ENDPOINT_URL",
+        "ZOLAI_TTS_S3_ACCESS_KEY_ID",
+        "ZOLAI_TTS_S3_SECRET_ACCESS_KEY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_REGION",
+        "AWS_BUCKET",
     }
 )
 
@@ -31,10 +44,17 @@ _session: dict[str, str] = {}
 STATUS_KEYS = (
     "GEMINI_API_KEY",
     "OPENROUTER_API_KEY",
+    "ZOLAI_API_KEY",
     "ZOLAI_TTS_R2_BUCKET",
     "ZOLAI_TTS_R2_ACCOUNT_ID",
     "ZOLAI_TTS_R2_ACCESS_KEY_ID",
     "ZOLAI_TTS_R2_SECRET_ACCESS_KEY",
+    "ZOLAI_TTS_R2_ENDPOINT_URL",
+    "ZOLAI_TTS_S3_BUCKET",
+    "ZOLAI_TTS_S3_REGION",
+    "ZOLAI_TTS_S3_ENDPOINT_URL",
+    "ZOLAI_TTS_S3_ACCESS_KEY_ID",
+    "ZOLAI_TTS_S3_SECRET_ACCESS_KEY",
 )
 
 

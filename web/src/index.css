@@ -123,10 +123,24 @@
   * {
     @apply border-border outline-ring/50;
     }
-  body {
-    @apply bg-background text-foreground;
-    }
   html {
-    @apply font-sans;
+    @apply font-sans overflow-x-hidden;
+    scrollbar-gutter: stable;
     }
+  body {
+    @apply bg-background text-foreground overflow-x-hidden;
+    }
+  /* Radix/react-remove-scroll locks body scroll on Select/Dialog open and adds
+     scrollbar compensation. With a stable gutter the compensation is redundant
+     and shrinks content width; zero it so layout width never changes. */
+  html body[data-scroll-locked] {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
+  }
+  html body[data-scroll-locked] .right-scroll-bar-position {
+    right: 0 !important;
+  }
+  html body[data-scroll-locked] .width-before-scroll-bar {
+    margin-right: 0 !important;
+  }
 }

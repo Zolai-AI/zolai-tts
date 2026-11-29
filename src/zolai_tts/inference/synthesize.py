@@ -1,4 +1,4 @@
-"""Synthesis CLI with canonical providers: ``piper``, ``gemini``, ``openrouter``."""
+"""Synthesis CLI with canonical providers: ``piper``, ``gemini``, ``openrouter``, ``mms``."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from zolai_tts.ai_sdk.config import resolve_audio_config
 from zolai_tts.inference.base import ProviderError, get_provider
 
 # Registration side effects only; neither module imports an SDK at module scope.
-from zolai_tts.providers import gemini, openrouter, piper  # noqa: F401
+from zolai_tts.providers import gemini, mms, openrouter, piper  # noqa: F401
 
 
 def load_config(path: Path | None) -> dict[str, Any]:
@@ -77,7 +77,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--text")
     parser.add_argument("--text-file", type=Path)
-    parser.add_argument("--provider", choices=("piper", "gemini", "openrouter"))
+    parser.add_argument("--provider", choices=("piper", "gemini", "openrouter", "mms"))
     parser.add_argument("--voice")
     parser.add_argument("--language", choices=("ted", "zolai", "zomi", "en"))
     parser.add_argument(
@@ -92,6 +92,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--bridge",
+        choices=("auto", "on", "off", "respell"),
+        default="auto",
+        help=(
+            "English-voice Zolai bridge: on/off/auto for Piper IPA phoneme blocks; "
+            "respell for hosted providers (English-style respelling). "
+            "auto = bridge only when a Zolai language meets an English voice."
+        ),
+    )
+    parser.add_argument(
+        "--tone",
+        choices=("off", "stress"),
+        default="off",
+        help="Approximate analysis tone marks with stress (crude; off by default).",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -99,9 +115,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.text is not None and args.text_file is not None:
             raise ValueError("Use only one of --text or --text-file")
         provider = args.provider or config.get("provider") or "piper"
-        if provider not in ("piper", "gemini", "openrouter"):
+        if provider not in ("piper", "gemini", "openrouter", "mms"):
             raise ValueError(
-                f"Unknown provider {provider!r}. Available providers: gemini, openrouter, piper"
+                f"Unknown provider {provider!r}. "
+                "Available providers: gemini, mms, openrouter, piper"
             )
         language = args.language or config.get("language") or "ted"
         voice = args.voice or config.get("voice")
@@ -125,6 +142,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 base_url=base_url,
                 response_format=response_format,
             )
+            plan["bridge"] = args.bridge
+            plan["tone"] = args.tone
             if provider == "gemini":
                 plan["request"] = gemini.build_interaction_request(
                     text or "",
@@ -151,6 +170,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not out:
             raise ValueError("Output path is required: pass --out or config out")
         provider_options: dict[str, Any] = {"language": language}
+        if provider == "piper":
+            provider_options["bridge_mode"] = "off" if args.bridge == "respell" else args.bridge
+            provider_options["tone"] = args.tone
         if provider == "gemini" and model:
             provider_options["model"] = model
         if provider == "openrouter":
@@ -161,7 +183,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if response_format:
                 provider_options["response_format"] = response_format
         selected = get_provider(provider, **provider_options)
-        result = selected.synthesize(text, voice, Path(out))
+        request_text = text
+        if provider in ("gemini", "openrouter", "mms") and args.bridge == "respell":
+            from zolai_tts.frontend.bridge import ZOLAI_LANGUAGE_CODES, respell
+
+            if language in ZOLAI_LANGUAGE_CODES:
+                request_text = respell(text)
+        result = selected.synthesize(request_text, voice, Path(out))
         print(
             json.dumps(
                 {

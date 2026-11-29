@@ -31,10 +31,22 @@ import { Switch } from '@/components/ui/switch'
 
 /** Prompt sentences for structured contributions (recorded, not synthesized). */
 const PROMPTS = [
-  { label: 'Greetings', text: 'Kamsinlo. Naam kongzong hi? (Hello. How are you?)' },
-  { label: 'Family', text: 'Pa-khoi in natthang thinthing hi. (My father works in the field.)' },
-  { label: 'Numbers', text: 'Sani, tthi, thinthin, si, nga. (One, two, three, four, five.)' },
-  { label: 'Market', text: 'Kongsia tlang a hi tam aw. (How much is this vegetable?)' },
+  {
+    label: 'Greetings',
+    text: 'Na dam hiam? Ka dam hi. (How are you? I am fine.)',
+  },
+  {
+    label: 'Numbers',
+    text: 'Khat, nih, thum, li, nga, guk, sagih, giat, kua, sawm. (One, two, three, four, five, six, seven, eight, nine, ten.)',
+  },
+  {
+    label: 'Blessing',
+    text: 'Topa Zeisu’ hehpihna thupha note tungah om ta hen. (The grace of our Lord Jesus Christ be with you.)',
+  },
+  {
+    label: 'Scripture',
+    text: 'Topa’ thu in tua gam khempeuh ah a kizel hi. (And the word of the Lord was published throughout all the region.)',
+  },
   { label: 'Free read', text: '' },
 ]
 
@@ -157,7 +169,7 @@ export function ContributePanel({ languages }: { languages: { code: string; labe
                           <MicSelectorLabel device={device} />
                         </MicSelectorItem>
                       ))}
-                      <MicSelectorEmpty>No microphones found.</MicSelectorEmpty>
+                      <MicSelectorEmpty>No microphones found. Open this selector to request access, or check browser permissions.</MicSelectorEmpty>
                     </>
                   )}
                 </MicSelectorList>

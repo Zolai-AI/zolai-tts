@@ -1,5 +1,7 @@
 # Progress Tracker
 
+**Last reviewed:** 2026-11-29 (bridge checkpoint; statuses verified against the working tree)
+
 Update this file after every meaningful implementation change.
 
 ## Current Phase
@@ -28,6 +30,11 @@ Update this file after every meaningful implementation change.
 ## In Progress
 
 - Framework choice remains PROPOSED pending validation against dataset size and deployment targets (source: `docs/framework-selection.md`).
+
+## Completed (additions)
+
+- 2026-11-29 — Zolai pronunciation bridge for English voices. Files: `src/zolai_tts/frontend/bridge.py` (NEW), `src/zolai_tts/providers/piper.py`, `src/zolai_tts/server.py`, `src/zolai_tts/inference/synthesize.py`, `tests/test_bridge.py` (NEW), `tests/test_piper_provider.py` (NEW), `tests/test_studio_api.py`, `tests/test_data_layer.py`, `web/src/App.tsx`, `web/src/lib/types.ts`, `README.md`. Impact: `bridge()` converts Zolai text to Piper `[[raw IPA]]` blocks (aspirates, `ŋ`/`ɬ`/`ʔ`, diphthongs, long vowels, pronoun glottal onsets, final-`o` glide) filtered through each voice's `phoneme_id_map` with documented fallbacks; `respell()` gives hosted providers (Gemini/OpenRouter) English-style respelling; auto-enabled for Zolai language codes on `en-*` voices, `bridge`/`tone` payload + CLI flags (`--bridge auto|on|off|respell`, `--tone off|stress`), studio Zolai-bridge selector, run metadata records `bridged_text`/word map/unsupported phonemes. Known limit: English voices cannot carry lexical tone; `stress` is a crude approximation. Real fidelity still awaits a trained Zolai voice from community recordings.
+- 2026-11-29 — Checkpoint of concurrent studio WIP (verified green in the same tree): MMS provider (`providers/mms.py`), Piper voice-library endpoints (`GET /api/piper/voices`, `POST /api/piper/voices/download`) + studio panels, S3/R2 storage backend support, price-filter settings, history/contribute/settings panels, gloss-mining scripts (`scripts/learn_from_parallel.py`, `publish_gloss_evidence.py`, `verify_glosses.py`, `self_learn.py`) + tests, Bible vocab gap-mining into `data/zolai.db` (3,040 CANDIDATE / 1,899 SUPPORTED / 12 VERIFIED). Also fixed `cli.py` `setup env` calling a removed `cmd_env_generate` (F821 NameError; now routes to `cmd_env` init) and updated stale `test_data_layer` expectations (AWS allowlist, s3 backend RuntimeError-when-unconfigured, db-status singleton reset).
 
 ## Next Up
 

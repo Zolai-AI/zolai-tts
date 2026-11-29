@@ -9,6 +9,8 @@ Routes
     ``GET  /api/meta``                       everything the UI needs in one call
     ``GET  /api/providers/{name}/catalog``   live models/voices/formats, tier-filtered
     ``POST /api/catalog/refresh``            re-fetch and persist catalogs
+    ``GET  /api/piper/voices``               Piper voice install status + official inventory
+    ``POST /api/piper/voices/download``      download Piper voice(s) from upstream
     ``POST /api/synthesize``                 real synthesis or dry-run plan (+cost gate)
     ``GET  /api/runs`` / ``/api/runs/{id}``  persisted synthesis history
     ``GET  /api/audio/{id}``                 stored object (local file or bucket bytes)
@@ -27,6 +29,7 @@ audio bytes. API key values are never persisted, logged, or returned.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import re
@@ -40,7 +43,8 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Response, UploadFi
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from zolai_tts.ai_sdk.config import provider_api_key_present
+from zolai_tts import voices as piper_voices
+from zolai_tts.ai_sdk.config import apply_core_overrides, core_overrides, provider_api_key_present
 from zolai_tts.catalog import (
     MODEL_TEXT_LIMITS,
     PROVIDER_LIMITS,
@@ -48,13 +52,28 @@ from zolai_tts.catalog import (
     known_providers,
     model_tier,
 )
+from zolai_tts.core_client import (
+    CoreAuthError,
+    CoreClient,
+    CoreError,
+    sync_provider_overrides,
+)
 from zolai_tts.costing import BudgetLimits, check_budget, estimate_cost
 from zolai_tts.db import Repository, get_database, new_id
+from zolai_tts.frontend.bridge import ZOLAI_LANGUAGE_CODES, respell
 from zolai_tts.inference.base import ProviderError, get_provider, list_providers, provider_meta
 from zolai_tts.paths import store_dir, web_dist_path
 from zolai_tts.providers import gemini as gemini_provider  # noqa: F401  (registers)
+from zolai_tts.providers import mms as mms_provider  # noqa: F401
 from zolai_tts.providers import openrouter as openrouter_provider  # noqa: F401
 from zolai_tts.providers import piper as piper_provider  # noqa: F401
+from zolai_tts.registry import (
+    RegistryError,
+    default_registry_db,
+    log_generation,
+    register_voice,
+    registry_summary,
+)
 from zolai_tts.secrets import set_secret
 from zolai_tts.secrets import status as secrets_view
 from zolai_tts.storage import build_storage, key_for
@@ -93,8 +112,10 @@ MIME_BY_EXT = {
 RECORDING_MIMES = ("audio/webm", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/wav")
 
 SETTINGS_TIER = "tier_policy"
+SETTINGS_PRICE = "price_filter"
 SETTINGS_BUDGET = "budget"
 SETTINGS_STORAGE = "storage"
+SETTINGS_CORE = "core"
 
 
 def _iso_now() -> str:
@@ -104,6 +125,15 @@ def _iso_now() -> str:
 def _err(message: str | dict[str, Any], status: int = 400) -> JSONResponse:
     body = message if isinstance(message, dict) else {"ok": False, "error": message}
     return JSONResponse(status_code=status, content=body)
+
+
+def _purge(storage_hub: Any, purge: dict[str, Any]) -> None:
+    """Drop the audio object after its row is gone, from every backend holding it."""
+    key = purge.get("object_key") or ""
+    if not key:
+        return
+    with contextlib.suppress(Exception):  # the row is already deleted; this is cleanup
+        storage_hub.delete(purge.get("storage_backend"), key)
 
 
 def _validate_name(value: str, what: str) -> str | None:
@@ -149,6 +179,11 @@ class Studio:
     def tier_policy(self) -> dict[str, str]:
         return {str(k): str(v) for k, v in (self.repo.get_setting(SETTINGS_TIER, {}) or {}).items()}
 
+    def price_filter(self) -> dict[str, str]:
+        return {
+            str(k): str(v) for k, v in (self.repo.get_setting(SETTINGS_PRICE, {}) or {}).items()
+        }
+
     def budget_limits(self) -> BudgetLimits:
         return BudgetLimits.from_dict(self.repo.get_setting(SETTINGS_BUDGET, {}))
 
@@ -167,6 +202,10 @@ class Studio:
     def spend_month(self) -> float:
         now = datetime.now(UTC)
         return self.repo.spend(now.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
+
+    def core_base_url(self) -> str:
+        raw = self.repo.get_setting(SETTINGS_CORE, {}) or {}
+        return str(raw.get("base_url") or "").strip()
 
     def catalog(self, name: str, *, refresh: bool = False) -> Any:
         """Fetch (or reuse) a provider catalog, keyed on the live credentials.
@@ -320,6 +359,11 @@ def create_app() -> FastAPI:
             "storage": studio.storage.info(),
             "database": studio.repo.db.info(),
             "counts": studio.repo.counts(),
+            "core": {
+                "base_url": studio.core_base_url() or None,
+                "synced": bool(core_overrides()),
+                "overrides": core_overrides(),
+            },
             "frontend_built": (web_dist_path() / "index.html").is_file(),
             "generated_at": _iso_now(),
         }
@@ -356,6 +400,7 @@ def create_app() -> FastAPI:
         return {
             "ok": True,
             "tier_policy": studio.tier_policy(),
+            "price_filter": studio.price_filter(),
             "budget": studio.budget(),
             "storage": studio.storage.info(),
             "database": studio.repo.db.info(),
@@ -371,6 +416,17 @@ def create_app() -> FastAPI:
             clean = {str(k): str(v) for k, v in policy.items() if str(v) in ("any", "free", "paid")}
             studio.repo.set_setting(SETTINGS_TIER, clean)
             changed.append("tier_policy")
+        if "price_filter" in payload:
+            price_filter = payload["price_filter"]
+            if not isinstance(price_filter, dict):
+                return _err("price_filter must be an object.")
+            clean_pf = {
+                str(k): str(v)
+                for k, v in price_filter.items()
+                if str(v) in ("any", "has_price", "no_price")
+            }
+            studio.repo.set_setting(SETTINGS_PRICE, clean_pf)
+            changed.append("price_filter")
         if "budget" in payload:
             budget = payload["budget"]
             if not isinstance(budget, dict):
@@ -386,8 +442,8 @@ def create_app() -> FastAPI:
             changed.append("budget")
         if "storage" in payload:
             preferred = str((payload["storage"] or {}).get("preferred", ""))
-            if preferred not in ("local", "r2", "auto"):
-                return _err("storage.preferred must be local, r2, or auto.")
+            if preferred not in ("local", "r2", "s3", "auto"):
+                return _err("storage.preferred must be local, r2, s3, or auto.")
             try:
                 studio.apply_storage(preferred)
             except (RuntimeError, ValueError) as exc:
@@ -395,11 +451,191 @@ def create_app() -> FastAPI:
             changed.append("storage")
         return {"ok": True, "changed": changed, "settings": studio.repo.all_settings()}
 
+    # -------------------------------------------------------------- zolai-core
+
+    def _core() -> CoreClient:
+        return CoreClient(base_url=studio.core_base_url() or None)
+
+    # Best-effort core settings sync at startup (opt-in, never blocks the studio).
+    if os.getenv("ZOLAI_TTS_CORE_SYNC", "").strip().lower() in ("1", "true", "yes"):
+        try:
+            apply_core_overrides(sync_provider_overrides(_core()))
+        except (CoreError, OSError, ValueError):
+            pass
+
+    @app.get("/api/core/status")
+    def core_status() -> dict[str, Any]:
+        """Connection + registry + provider-settings status (key never echoed)."""
+        try:
+            status = _core().status()
+        except CoreError as exc:  # defensive: status() already catches
+            status = {"reachable": False, "health_error": str(exc)}
+        db_path = default_registry_db()
+        registry_local: dict[str, Any] = {"ok": False, "path": None, "error": None}
+        if db_path:
+            try:
+                registry_local = {"ok": True, "path": db_path, **registry_summary(db_path)}
+            except (RegistryError, OSError) as exc:
+                registry_local = {"ok": False, "path": db_path, "error": str(exc)}
+        else:
+            registry_local["error"] = "no local registry store (ZOLAI_DB_PATH unset / non-SQLite)"
+        return {
+            "ok": True,
+            "core": status,
+            "registry": registry_local,
+            "overrides": core_overrides(),
+        }
+
+    @app.get("/api/core/voices")
+    def core_voices() -> Any:
+        try:
+            return {"ok": True, **_core().list_voices()}
+        except CoreError as exc:
+            return _err(str(exc), status=502 if not isinstance(exc, CoreAuthError) else 401)
+
+    @app.get("/api/core/voices/{voice_key}")
+    def core_voice(voice_key: str) -> Any:
+        try:
+            return {"ok": True, **_core().get_voice(voice_key)}
+        except CoreError as exc:
+            return _err(str(exc), status=404 if "404" in str(exc) else 502)
+
+    @app.get("/api/core/generations")
+    def core_generations(batch_id: str | None = None, limit: int = 50) -> Any:
+        try:
+            return {"ok": True, **_core().list_generations(batch_id=batch_id, limit=limit)}
+        except CoreError as exc:
+            return _err(str(exc), status=502)
+
+    @app.get("/api/core/providers")
+    def core_providers() -> Any:
+        """Core's ai-provider rows (masked) joined with the TTS provider list."""
+        try:
+            payload = _core().list_ai_providers()
+        except CoreError as exc:
+            return _err(str(exc), status=401 if isinstance(exc, CoreAuthError) else 502)
+        rows = {str(r.get("catalog_id") or ""): r for r in payload.get("items") or []}
+        items = []
+        for entry in list_providers():
+            name = str(entry.get("name"))
+            aliases = {"gemini": ("google-gemini", "gemini"), "openrouter": ("openrouter",)}.get(
+                name, ()
+            )
+            row = next((rows[a] for a in aliases if a in rows), None)
+            items.append(
+                {
+                    "provider": name,
+                    "core_managed": row is not None,
+                    "catalog_id": str(row.get("catalog_id")) if row else None,
+                    "base_url": str(row.get("base_url") or "") if row else None,
+                    "selected_model": str(row.get("selected_model") or "") if row else None,
+                    "tier": str(row.get("tier") or "") if row else None,
+                    "enabled": bool(row.get("enabled", True)) if row else None,
+                }
+            )
+        return {"ok": True, "providers": items, "count": len(items)}
+
+    @app.post("/api/core/settings")
+    def core_settings(payload: Annotated[dict[str, Any], Body()]) -> Any:
+        """Persist the core base URL (and optionally a session API key).
+
+        ``api_key`` is written to the in-memory session store only (never the
+        database); send an empty string to clear it.
+        """
+        changed: list[str] = []
+        if "base_url" in payload:
+            base = str(payload["base_url"] or "").strip().rstrip("/")
+            if base and not base.startswith(("http://", "https://")):
+                return _err("base_url must start with http:// or https://")
+            current = dict(studio.repo.get_setting(SETTINGS_CORE, {}) or {})
+            current["base_url"] = base
+            studio.repo.set_setting(SETTINGS_CORE, current)
+            changed.append("base_url")
+        if "api_key" in payload:
+            from zolai_tts.secrets import set_secret
+
+            try:
+                set_secret("ZOLAI_API_KEY", str(payload["api_key"] or ""))
+            except ValueError as exc:
+                return _err(str(exc))
+            changed.append("api_key")
+        return {"ok": True, "changed": changed}
+
+    @app.post("/api/core/sync")
+    def core_sync() -> Any:
+        """Pull provider settings from core and install them as overrides."""
+        try:
+            overrides = sync_provider_overrides(_core())
+        except CoreError as exc:
+            return _err(str(exc), status=502)
+        apply_core_overrides(overrides)
+        return {"ok": True, "overrides": overrides, "synced_at": _iso_now()}
+
+    # ------------------------------------------------------------ TTS registry
+
+    @app.post("/api/registry/voices")
+    def registry_voice(payload: Annotated[dict[str, Any], Body()]) -> Any:
+        """Upsert a voice into the shared core registry (direct DB write)."""
+        db_path = default_registry_db()
+        if not db_path:
+            return _err(
+                "No registry store reachable (set ZOLAI_DB_PATH to the core database).", status=503
+            )
+        try:
+            row = register_voice(
+                db_path,
+                voice_key=str(payload.get("voice_key") or ""),
+                provider=str(payload.get("provider") or ""),
+                provider_voice_id=str(payload.get("provider_voice_id") or ""),
+                style_default=payload.get("style_default"),
+                is_active=bool(payload.get("is_active", True)),
+                legal_status=str(payload.get("legal_status") or "unverified"),
+                legal_notes=payload.get("legal_notes"),
+            )
+        except RegistryError as exc:
+            return _err(str(exc), status=503)
+        except ValueError as exc:
+            return _err(str(exc))
+        return {"ok": True, "voice": {k: v for k, v in row.items() if k != "id"}}
+
+    @app.post("/api/registry/generations")
+    def registry_generations(payload: Annotated[dict[str, Any], Body()]) -> Any:
+        """Publish a batch's generation rows to the shared core registry."""
+        db_path = default_registry_db()
+        if not db_path:
+            return _err(
+                "No registry store reachable (set ZOLAI_DB_PATH to the core database).", status=503
+            )
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            return _err("items must be a non-empty list of {id?, sha256, style?}.")
+        try:
+            write = log_generation(
+                db_path,
+                voice_key=str(payload.get("voice_key") or ""),
+                batch_id=str(payload.get("batch_id") or ""),
+                model=str(payload.get("model") or ""),
+                items=items,
+                source_ref=payload.get("source_ref"),
+                api_version=payload.get("api_version"),
+                style=payload.get("style"),
+                manifest_path=payload.get("manifest_path"),
+            )
+        except RegistryError as exc:
+            return _err(str(exc), status=422 if "not registered" in str(exc) else 503)
+        except ValueError as exc:
+            return _err(str(exc))
+        return {"ok": True, "batch_id": payload.get("batch_id"), **write.as_dict()}
+
     # ----------------------------------------------------------------- catalog
 
     @app.get("/api/providers/{name}/catalog")
     def provider_catalog(
-        name: str, refresh: bool = False, tier: str = "any", base_url: str | None = None
+        name: str,
+        refresh: bool = False,
+        tier: str = "any",
+        price: str = "any",
+        base_url: str | None = None,
     ) -> Any:
         problem = _validate_name(name, "provider name")
         if problem:
@@ -409,16 +645,30 @@ def create_app() -> FastAPI:
         catalog = studio.catalog(name, refresh=refresh)
         payload = catalog.to_dict()
         policy = studio.tier_policy().get(name, "any")
-        # `any` in the query means "no explicit choice", so the stored policy wins.
+        price_policy = studio.price_filter().get(name, "any")
         requested = tier.lower().strip()
         wanted = requested if requested in ("free", "paid") else policy.lower() or "any"
-        if wanted in ("free", "paid"):
+        requested_price = price.lower().strip()
+        wanted_price = (
+            requested_price
+            if requested_price in ("has_price", "no_price")
+            else price_policy.lower() or "any"
+        )
+        if wanted in ("free", "paid") or wanted_price in ("has_price", "no_price"):
             payload["model_infos"] = [
-                m for m in payload["model_infos"] if _tier_matches(m.get("tier", ""), wanted)
+                m
+                for m in payload["model_infos"]
+                if _tier_matches(m.get("tier", ""), wanted)
+                and _price_matches(m.get("pricing"), wanted_price)
             ]
+            kept = {m.get("id") for m in payload["model_infos"]}
+            del kept  # voices are provider-level (list[str]), not per-model
             payload["models"] = [m["id"] for m in payload["model_infos"]]
+            payload["count"] = len(payload["model_infos"])
         payload["tier_filter"] = wanted
         payload["tier_policy"] = policy
+        payload["price_filter"] = wanted_price
+        payload["price_policy"] = price_policy
         return {"ok": catalog.error is None, "catalog": payload, "refreshed": bool(refresh)}
 
     @app.post("/api/catalog/refresh")
@@ -434,6 +684,38 @@ def create_app() -> FastAPI:
                 "error": catalog.error,
             }
         return {"ok": True, "refreshed": refreshed, "counts": studio.repo.counts()}
+
+    # --------------------------------------------------------- piper voices
+
+    @app.get("/api/piper/voices")
+    def piper_voice_status(all: str = "", refresh: str = "") -> dict[str, Any]:  # noqa: A002
+        return piper_voices.status(
+            all_languages=all in ("1", "true", "yes"),
+            refresh=refresh in ("1", "true", "yes"),
+        )
+
+    @app.post("/api/piper/voices/download")
+    def piper_voice_download(payload: Annotated[dict[str, Any] | None, Body()] = None) -> Any:
+        body = payload or {}
+        names = body.get("names")
+        name = body.get("name")
+        try:
+            if isinstance(name, str) and name.strip():
+                result = piper_voices.download(name.strip())
+                _CACHE.pop("piper", None)
+                return {**result, "ok": True, "status": piper_voices.status()}
+            if isinstance(names, list) and names:
+                picked = [str(n).strip() for n in names if str(n).strip()]
+                result = piper_voices.download_set(picked)
+            else:
+                result = piper_voices.download_set()
+        except (ValueError, RuntimeError) as exc:
+            return _err(str(exc))
+        _CACHE.pop("piper", None)
+        # Keep top-level ok=true when the request completed; per-voice errors live in results.
+        if "results" in result:
+            result = {**result, "ok": True, "all_ok": bool(result.get("ok"))}
+        return result
 
     # -------------------------------------------------------------- synthesis
 
@@ -460,6 +742,23 @@ def create_app() -> FastAPI:
         model = str(payload.get("model") or "").strip() or None
         fmt = str(payload.get("response_format") or "").strip().lower() or None
         dry_run = bool(payload.get("dry_run"))
+        run_note = str(payload.get("note") or "").strip()[:2000]
+
+        # English-voice bridge: Piper gets IPA raw-phoneme blocks (auto/on/off);
+        # hosted providers get an English-style respelling only when asked.
+        bridge_mode = str(payload.get("bridge") or "auto").strip().lower()
+        tone_mode = str(payload.get("tone") or "off").strip().lower()
+        if tone_mode not in ("off", "stress"):
+            return _err("tone must be 'off' or 'stress'.")
+        if provider == "piper":
+            if bridge_mode not in ("auto", "on", "off"):
+                return _err("piper bridge must be 'auto', 'on' or 'off'.")
+            request_text = text
+        else:
+            if bridge_mode not in ("auto", "off", "respell"):
+                return _err(f"{provider} bridge must be 'auto', 'off' or 'respell'.")
+            use_respell = bridge_mode == "respell" and language in ZOLAI_LANGUAGE_CODES
+            request_text = respell(text) if use_respell else text
 
         plan: dict[str, Any] = {
             "provider": provider,
@@ -468,15 +767,21 @@ def create_app() -> FastAPI:
             "language": language,
             "response_format": fmt,
             "base_url": payload.get("base_url"),
+            "bridge": bridge_mode,
+            "tone": tone_mode,
             "mode": "dry-run" if dry_run else "synthesize",
         }
+        if run_note:
+            plan["note"] = run_note
+        if request_text != text:
+            plan["respelled_text"] = request_text
         if provider == "gemini":
             plan["request"] = gemini_provider.build_interaction_request(
-                text, voice=voice, language=language, model=model
+                request_text, voice=voice, language=language, model=model
             )
         elif provider == "openrouter":
             plan["request"] = openrouter_provider.build_openrouter_request(
-                text,
+                request_text,
                 voice=voice,
                 language=language,
                 model=model,
@@ -485,6 +790,9 @@ def create_app() -> FastAPI:
             )
         if dry_run:
             return {"ok": True, "dry_run": True, "plan": plan}
+
+        if model and provider in ("gemini", "openrouter", "mms"):
+            plan["model"] = model
 
         if meta.get("voice_kind") == "path" and not voice:
             return _err("A voice is required: a local .onnx path for Piper.")
@@ -535,8 +843,11 @@ def create_app() -> FastAPI:
             )
 
         options: dict[str, Any] = {"language": language}
-        if model and provider in ("gemini", "openrouter"):
+        if model and provider in ("gemini", "openrouter", "mms"):
             options["model"] = model
+        if provider == "piper":
+            options["bridge_mode"] = bridge_mode
+            options["tone"] = tone_mode
         if provider == "openrouter":
             if payload.get("base_url"):
                 options["base_url"] = str(payload["base_url"])
@@ -547,8 +858,8 @@ def create_app() -> FastAPI:
         started = time.time()
         try:
             engine = get_provider(provider, **options)
-            result = engine.synthesize(text, voice, out_path)
-        except (ProviderError, ValueError, OSError) as exc:
+            result = engine.synthesize(request_text, voice, out_path)
+        except (ProviderError, ValueError, OSError, TypeError) as exc:
             record = studio.repo.record_run(
                 {
                     "id": run_id,
@@ -563,7 +874,7 @@ def create_app() -> FastAPI:
                     "characters": len(text),
                     "tier": tier or "unknown",
                     "dry_run": False,
-                    "metadata": {},
+                    "metadata": {"note": run_note} if run_note else {},
                 }
             )
             return JSONResponse(
@@ -597,7 +908,10 @@ def create_app() -> FastAPI:
                 "local_path": str(out_path),
                 "tier": tier or "unknown",
                 "dry_run": False,
-                "metadata": (result.metadata or {}) | {"cost_note": estimate.basis},
+                "metadata": (result.metadata or {})
+                | {"cost_note": estimate.basis}
+                | ({"request_text": request_text} if request_text != text else {})
+                | ({"note": run_note} if run_note else {}),
             }
         )
         studio.repo.record_usage(
@@ -663,6 +977,16 @@ def create_app() -> FastAPI:
             return _err("Run not found.", status=404)
         return {"ok": True, "run": record, "reviews": studio.repo.list_reviews(run_id=run_id)}
 
+    @app.delete("/api/runs/{run_id}")
+    def run_delete(run_id: str) -> Any:
+        if not _SAFE_ID_RE.match(run_id):
+            return _err("Invalid run id.")
+        purge = studio.repo.delete_run(run_id)
+        if purge is None:
+            return _err("Run not found.", status=404)
+        _purge(studio.storage, purge)
+        return {"ok": True, "deleted": run_id}
+
     # -------------------------------------------------------------- recordings
 
     @app.post("/api/recordings")
@@ -720,6 +1044,16 @@ def create_app() -> FastAPI:
             download,
             f"{rec_id}.{ext}",
         )
+
+    @app.delete("/api/recordings/{rec_id}")
+    def recording_delete(rec_id: str) -> Any:
+        if not _SAFE_ID_RE.match(rec_id):
+            return _err("Invalid recording id.")
+        purge = studio.repo.delete_recording(rec_id)
+        if purge is None:
+            return _err("Recording not found.", status=404)
+        _purge(studio.storage, purge)
+        return {"ok": True, "deleted": rec_id}
 
     # ----------------------------------------------------------- contributions
 
@@ -815,6 +1149,21 @@ def create_app() -> FastAPI:
         if not row:
             return _err("Contribution not found.", status=404)
         return {"ok": True, "contribution": row}
+
+    @app.delete("/api/contributions/{contrib_id}")
+    def contribution_delete(contrib_id: str) -> Any:
+        """Withdraw a contribution — speaker removing their own take, for example.
+
+        The audio goes with it: a withdrawn consent must not leave the recording
+        sitting in the bucket.
+        """
+        if not _SAFE_ID_RE.match(contrib_id):
+            return _err("Invalid contribution id.")
+        purge = studio.repo.delete_contribution(contrib_id)
+        if purge is None:
+            return _err("Contribution not found.", status=404)
+        _purge(studio.storage, purge)
+        return {"ok": True, "deleted": contrib_id}
 
     # ---------------------------------------------------------------- reviews
 
@@ -912,10 +1261,29 @@ def create_app() -> FastAPI:
     return app
 
 
+def _has_known_price(pricing: Any) -> bool:
+    if not isinstance(pricing, dict) or not pricing:
+        return False
+    for key, value in pricing.items():
+        if key in {"unit", "source", "as_of", "approx_chars_per_token", "note"}:
+            continue
+        if isinstance(value, (int, float)) and value > 0:
+            return True
+    return False
+
+
 def _tier_matches(value: str, wanted: str) -> bool:
     if wanted == "free":
         return value in ("free", "free-local")
     return value == wanted
+
+
+def _price_matches(pricing: Any, wanted: str) -> bool:
+    if wanted == "has_price":
+        return _has_known_price(pricing)
+    if wanted == "no_price":
+        return not _has_known_price(pricing)
+    return True
 
 
 def _sniff(filename: str, content_type: str) -> tuple[str, str]:

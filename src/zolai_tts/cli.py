@@ -89,6 +89,7 @@ def _doctor_report() -> dict[str, Any]:
         "litellm",
         "pydantic_ai",
         "torch",
+        "transformers",
     ):
         try:
             __import__(mod)
@@ -120,6 +121,33 @@ def _doctor_report() -> dict[str, Any]:
                 report["git"] = {"dirty": bool(dirty), "changes": len(dirty)}
         except (OSError, subprocess.SubprocessError):
             report["git"] = {"dirty": None, "changes": None}
+
+    # Piper requires a dedicated Python 3.12 venv (piper-tts is not
+    # compatible with Python >= 3.13).
+    piper_py = runtime.piper_python()
+    piper_ver = runtime.piper_python_version(piper_py)
+    piper_tts_ok = False
+    if piper_py:
+        try:
+            proc = subprocess.run(
+                [str(piper_py), "-c", "import piper; print(getattr(piper, '__version__', 'ok'))"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            piper_tts_ok = proc.returncode == 0
+        except Exception:
+            piper_tts_ok = False
+    report["piper"] = {
+        "system_python312": shutil.which("python3.12"),
+        "venv_dir": str(runtime.piper_venv_dir()),
+        "venv_python": str(piper_py) if piper_py else None,
+        "venv_python_version": piper_ver,
+        "piper_tts_installed": piper_tts_ok,
+        "current_python_supported": sys.version_info[:2] < (3, 13),
+        "ready": bool(piper_py and piper_tts_ok),
+    }
     return report
 
 
@@ -277,6 +305,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if "git" in report:
         git = report["git"]
         _print(f"Git dirty: {git['dirty']} (changes={git['changes']})")
+    piper = report.get("piper", {})
+    piper_status = "ready" if piper.get("ready") else "not ready"
+    _print(f"Piper (local ONNX, Python 3.12): {piper_status}")
+    _print(f"  system python3.12: {piper.get('system_python312') or 'missing'}")
+    _print(f"  venv: {piper.get('venv_dir')}")
+    _print(
+        f"  venv python: {piper.get('venv_python') or 'missing'} ({piper.get('venv_python_version') or 'n/a'})"
+    )
+    _print(f"  piper-tts installed: {'yes' if piper.get('piper_tts_installed') else 'no'}")
+    if not piper.get("ready"):
+        _print("  setup: zolai-tts setup piper  (or ./menu.sh -> Setup)")
     _print("Tip: use `uv run --extra dev ...` for lint/test/typecheck commands.")
     return 0
 
@@ -366,6 +405,213 @@ def cmd_web_build(args: argparse.Namespace) -> int:
     else:
         _print(f"Build finished but {index} missing — check vite config.", err=True)
         return 1
+    return 0
+
+
+def _setup_python(args: argparse.Namespace) -> int:
+    uv = shutil.which("uv")
+    if not uv:
+        _print("uv not found. Install uv first: https://docs.astral.sh/uv/", err=True)
+        return 2
+    cmd = [uv, "sync", "--extra", "dev", "--extra", "serve"]
+    if getattr(args, "no_dev", False):
+        cmd = [uv, "sync", "--extra", "serve"]
+    _print(f"Running: {' '.join(cmd)}")
+    proc = subprocess.run(cmd, cwd=runtime.repo_root(), check=False)
+    return 0 if proc.returncode == 0 else proc.returncode
+
+
+def _setup_web(args: argparse.Namespace) -> int:
+    web = runtime.web_dir()
+    if not web.is_dir():
+        _print(f"Frontend not found at {web}", err=True)
+        return 2
+    runner = shutil.which("bun") or shutil.which("npm")
+    if not runner:
+        _print("Neither bun nor npm found. Install bun: https://bun.sh/", err=True)
+        return 2
+    cmd = [runner, "install"]
+    _print(f"Running: {' '.join(cmd)} (cwd={web})")
+    proc = subprocess.run(cmd, cwd=web, check=False)
+    if proc.returncode != 0:
+        return proc.returncode
+    if not getattr(args, "no_build", False):
+        build_cmd = [runner, "run", "build"]
+        _print(f"Running: {' '.join(build_cmd)} (cwd={web})")
+        proc = subprocess.run(build_cmd, cwd=web, check=False)
+        return 0 if proc.returncode == 0 else proc.returncode
+    return 0
+
+
+def _find_python312() -> str | None:
+    configured = os.getenv("ZOLAI_TTS_PIPER_BOOTSTRAP_PYTHON")
+    candidates: list[str] = []
+    if configured:
+        candidates.append(configured)
+    candidates.extend(["python3.12", "python3.12.exe"])
+    # Common pyenv / system locations
+    for name in ("python3.12",):
+        found = shutil.which(name)
+        if found and found not in candidates:
+            candidates.append(found)
+    for candidate in candidates:
+        path = Path(candidate)
+        if path.exists() and path.is_file():
+            resolved = str(path)
+        else:
+            resolved = shutil.which(candidate) or ""
+        if not resolved:
+            continue
+        try:
+            proc = subprocess.run(
+                [resolved, "-c", "import sys; print(sys.version_info[:2] == (3, 12))"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        except Exception:
+            continue
+        if proc.returncode == 0 and proc.stdout.strip() == "True":
+            return resolved
+    return None
+
+
+def _setup_piper(args: argparse.Namespace) -> int:
+    venv_dir = runtime.piper_venv_dir()
+    requested_python = getattr(args, "python", None) or os.getenv(
+        "ZOLAI_TTS_PIPER_BOOTSTRAP_PYTHON"
+    )
+    py312 = requested_python or _find_python312()
+    if not py312:
+        _print("Python 3.12 not found. Piper TTS (piper-tts) requires Python 3.12.", err=True)
+        _print("Install Python 3.12, then rerun: zolai-tts setup piper", err=True)
+        _print("Examples:", err=True)
+        _print("  Ubuntu/Debian: sudo apt install python3.12 python3.12-venv", err=True)
+        _print("  pyenv: pyenv install 3.12 && pyenv local 3.12", err=True)
+        return 2
+
+    if venv_dir.exists() and not getattr(args, "force", False):
+        py = runtime.piper_python()
+        ver = runtime.piper_python_version(py)
+        _print(f"Piper venv exists: {venv_dir} (python {ver or 'unknown'})")
+    else:
+        if venv_dir.exists() and getattr(args, "force", False):
+            _print(f"Removing existing Piper venv: {venv_dir}")
+            shutil.rmtree(venv_dir)
+        _print(f"Creating Piper venv with {py312}: {venv_dir}")
+        proc = subprocess.run([py312, "-m", "venv", str(venv_dir)], check=False)
+        if proc.returncode != 0:
+            _print("Failed to create Piper venv.", err=True)
+            return proc.returncode
+
+    py = runtime.piper_python()
+    if not py:
+        _print(f"Piper venv python not found in {venv_dir}", err=True)
+        return 2
+
+    _print(f"Upgrading pip in {venv_dir}...")
+    subprocess.run([str(py), "-m", "pip", "install", "--upgrade", "pip"], check=False)
+
+    packages = ["piper-tts"]
+    _print(f"Installing Piper packages: {' '.join(packages)}")
+    proc = subprocess.run([str(py), "-m", "pip", "install", *packages], check=False)
+    if proc.returncode != 0:
+        _print("Failed to install piper-tts.", err=True)
+        return proc.returncode
+
+    # Verify
+    check = subprocess.run(
+        [str(py), "-c", "import piper; print('piper-ok')"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    if check.returncode != 0:
+        _print("Piper install verification failed.", err=True)
+        if check.stderr:
+            _print(check.stderr.strip(), err=True)
+        return 2
+    _print(f"Piper ready: {py}")
+    _print("Voices: place .onnx/.onnx.json in voices/piper/ or set ZOLAI_TTS_VOICES_DIR.")
+    return 0
+
+
+def _setup_env(args: argparse.Namespace) -> int:
+    return cmd_env(
+        argparse.Namespace(env_action="init", path=".env", force=getattr(args, "force", False))
+    )
+
+
+def _setup_db(_args: argparse.Namespace) -> int:
+    repo = _open_repository()
+    if repo is None:
+        return 2
+    try:
+        repo.init()
+        repo.migrate()
+    finally:
+        repo.close()
+    try:
+        from .db.checks import assert_core_data_compat
+
+        assert_core_data_compat(Path(repo.database.path))
+    except Exception as exc:
+        _print(f"db compatibility check failed: {exc}", err=True)
+        return 2
+    _print("DB ready (init + migrate + compatibility check).")
+    return 0
+
+
+_SETUP_TARGETS = ("all", "python", "web", "piper", "env", "db")
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    target = getattr(args, "setup_target", "all") or "all"
+    if target not in _SETUP_TARGETS:
+        _print(
+            f"Unknown setup target: {target}. Choose from: {', '.join(_SETUP_TARGETS)}", err=True
+        )
+        return 2
+
+    if target == "env":
+        return _setup_env(args)
+    if target == "python":
+        return _setup_python(args)
+    if target == "web":
+        return _setup_web(args)
+    if target == "piper":
+        return _setup_piper(args)
+    if target == "db":
+        return _setup_db(args)
+
+    # all
+    steps = [
+        ("env", _setup_env),
+        ("python", _setup_python),
+        ("web", _setup_web),
+        ("piper", _setup_piper),
+        ("db", _setup_db),
+    ]
+    failures: list[str] = []
+    for name, fn in steps:
+        _print(f"\n=== setup: {name} ===")
+        try:
+            rc = fn(args)
+        except Exception as exc:
+            _print(f"setup {name} failed: {exc}", err=True)
+            rc = 2
+        if rc != 0:
+            failures.append(name)
+            _print(f"setup {name}: FAILED (exit {rc})", err=True)
+        else:
+            _print(f"setup {name}: ok")
+    if failures:
+        _print(f"\nSetup incomplete. Failed: {', '.join(failures)}", err=True)
+        _print("Re-run individual targets, e.g. `zolai-tts setup piper`.", err=True)
+        return 1
+    _print("\nSetup complete.")
     return 0
 
 
@@ -640,6 +886,51 @@ def _menu_actions() -> list[tuple[str, str, Callable[[], int]]]:
             lambda: cmd_doctor(argparse.Namespace(json=False)),
         ),
         (
+            "Setup all (env+python+web+piper+db)",
+            "setup all",
+            lambda: cmd_setup(
+                argparse.Namespace(
+                    setup_target="all", force=False, python=None, no_dev=False, no_build=False
+                )
+            ),
+        ),
+        (
+            "Setup Python deps (uv sync)",
+            "setup python",
+            lambda: cmd_setup(
+                argparse.Namespace(
+                    setup_target="python", force=False, python=None, no_dev=False, no_build=False
+                )
+            ),
+        ),
+        (
+            "Setup web frontend (bun install+build)",
+            "setup web",
+            lambda: cmd_setup(
+                argparse.Namespace(
+                    setup_target="web", force=False, python=None, no_dev=False, no_build=False
+                )
+            ),
+        ),
+        (
+            "Setup Piper TTS (Python 3.12 venv)",
+            "setup piper",
+            lambda: cmd_setup(
+                argparse.Namespace(
+                    setup_target="piper", force=False, python=None, no_dev=False, no_build=False
+                )
+            ),
+        ),
+        (
+            "Setup DB (init+migrate+compat)",
+            "setup db",
+            lambda: cmd_setup(
+                argparse.Namespace(
+                    setup_target="db", force=False, python=None, no_dev=False, no_build=False
+                )
+            ),
+        ),
+        (
             "Generate .env from .env.example",
             "env init",
             lambda: cmd_env(argparse.Namespace(env_action="init", path=".env", force=False)),
@@ -842,6 +1133,32 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", help="Show environment and tool diagnostics")
     doctor.add_argument("--json", action="store_true")
     doctor.set_defaults(func=cmd_doctor)
+
+    setup = sub.add_parser(
+        "setup",
+        help="Set up project components (python, web, piper, env, db, all)",
+    )
+    setup.add_argument(
+        "setup_target",
+        nargs="?",
+        default="all",
+        choices=["all", "python", "web", "piper", "env", "db"],
+        help="Component to set up (default: all)",
+    )
+    setup.add_argument(
+        "--force",
+        action="store_true",
+        help="Recreate/overwrite generated artifacts where supported",
+    )
+    setup.add_argument(
+        "--python",
+        dest="python",
+        default=None,
+        help="Python 3.12 executable for Piper setup (default: auto-detect python3.12)",
+    )
+    setup.add_argument("--no-dev", action="store_true", help="Python setup: skip dev extras")
+    setup.add_argument("--no-build", action="store_true", help="Web setup: skip bun run build")
+    setup.set_defaults(func=cmd_setup)
 
     env_cmd = sub.add_parser("env", help="Generate or inspect local .env from .env.example")
     env_sub = env_cmd.add_subparsers(dest="env_action", required=True)

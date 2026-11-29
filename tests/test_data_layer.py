@@ -364,7 +364,7 @@ def test_hub_falls_back_to_local_mirror(monkeypatch: pytest.MonkeyPatch, tmp_pat
 def test_secret_names_are_allowlisted() -> None:
     secrets.clear()
     with pytest.raises(ValueError, match="not settable"):
-        secrets.set_secret("AWS_SECRET_ACCESS_KEY", "nope")
+        secrets.set_secret("AWS_ACCOUNT_ID", "nope")
     secrets.set_secret("OPENROUTER_API_KEY", "sk-or-v1-secretvalue")
     assert secrets.get_secret("OPENROUTER_API_KEY") == "sk-or-v1-secretvalue"
     status = secrets.status()
@@ -631,11 +631,140 @@ def test_cli_db_status_masks_connection_failure(
 ) -> None:
     """An unreachable database must not print a driver traceback or its URL."""
     from zolai_tts import cli
+    from zolai_tts.db import engine as engine_module
 
+    # get_database() caches a process-wide singleton; an earlier test may have
+    # built it on SQLite. Reset so the invalid URL is actually resolved.
+    engine_module.reset_database()
     monkeypatch.setenv("ZOLAI_TTS_DB_URL", "postgresql://admin:hunter2@db.invalid:5432/zolai")
     code = cli.main(["db", "status"])
+    engine_module.reset_database()
     out = capsys.readouterr().out
     assert code == 1
     assert "database unavailable" in out
     assert "hunter2" not in out
     assert "Traceback" not in out
+
+
+# ------------------------------------------------------------- r2 routing
+
+
+class StubR2(storage.R2Storage):
+    """In-memory stand-in for the S3 API, recording every call."""
+
+    def __init__(self) -> None:
+        super().__init__(bucket="b", account_id="a", access_key_id="k", secret_access_key="s")
+        self.objects: dict[str, bytes] = {}
+        self.deleted: list[str] = []
+
+    def put(self, key: str, data: bytes, content_type: str = "audio/wav") -> None:
+        self.objects[key] = data
+
+    def get(self, key: str) -> bytes:
+        return self.objects[key]
+
+    def delete(self, key: str) -> None:
+        self.deleted.append(key)
+        self.objects.pop(key, None)
+
+    def exists(self, key: str) -> bool:
+        return key in self.objects
+
+    def presign(self, key: str, expires_seconds: int = 3600) -> str | None:
+        return f"https://r2.test/{key}?sig=x"
+
+
+def _hub(tmp_path: Path, preferred: str = "r2") -> tuple[storage.StorageHub, StubR2]:
+    r2 = StubR2()
+    hub = storage.StorageHub(local=storage.LocalStorage(tmp_path), r2=r2, preferred=preferred)
+    return hub, r2
+
+
+def test_hub_writes_r2_and_mirrors_locally(tmp_path: Path) -> None:
+    hub, r2 = _hub(tmp_path)
+    key = "runs/2026/11/both.wav"
+    assert hub.put(key, b"RIFFpayload", content_type="audio/wav") == "r2"
+    assert r2.objects[key] == b"RIFFpayload"
+    # the mirror is what makes playback work with the bucket unreachable
+    assert (tmp_path / key).read_bytes() == b"RIFFpayload"
+
+
+def test_hub_serves_r2_when_configured(tmp_path: Path) -> None:
+    hub, r2 = _hub(tmp_path)
+    key = "runs/2026/11/served.wav"
+    hub.put(key, b"RIFFremote", content_type="audio/wav")
+    r2.objects[key] = b"RIFFremote-updated"
+    data, backend = hub.read("r2", key)
+    assert backend == "r2" and data == b"RIFFremote-updated"
+
+
+def test_hub_delete_removes_from_both_backends(tmp_path: Path) -> None:
+    hub, r2 = _hub(tmp_path)
+    key = "runs/2026/11/gone.wav"
+    hub.put(key, b"RIFFbye", content_type="audio/wav")
+    hub.delete("r2", key)
+    assert r2.deleted == [key] and not (tmp_path / key).exists()
+
+
+def test_hub_local_preference_never_touches_r2(tmp_path: Path) -> None:
+    hub, r2 = _hub(tmp_path, preferred="local")
+    key = "runs/2026/11/localonly.wav"
+    assert hub.put(key, b"RIFFlocal", content_type="audio/wav") == "local"
+    assert r2.objects == {}
+
+
+def test_copy_local_to_r2_skips_sidecars(tmp_path: Path) -> None:
+    hub, r2 = _hub(tmp_path)
+    local_only = storage.LocalStorage(tmp_path)
+    local_only.put("runs/2026/11/a.wav", b"RIFFa", content_type="audio/wav")
+    local_only.put("runs/2026/11/b.mp3", b"ID3b", content_type="audio/mpeg")
+    (tmp_path / "runs/2026/11/a.meta.json").write_text("{}")
+
+    copied = storage.copy_local_to_r2(hub, tmp_path)
+    assert copied == 2
+    assert set(r2.objects) == {"runs/2026/11/a.wav", "runs/2026/11/b.mp3"}
+    assert r2.objects["runs/2026/11/b.mp3"] == b"ID3b"
+
+
+def test_copy_local_to_r2_requires_configuration(tmp_path: Path) -> None:
+    unconfigured = storage.R2Storage(
+        bucket="", account_id="", access_key_id="", secret_access_key=""
+    )
+    hub = storage.StorageHub(
+        local=storage.LocalStorage(tmp_path), r2=unconfigured, preferred="local"
+    )
+    with pytest.raises(RuntimeError, match="not configured"):
+        storage.copy_local_to_r2(hub, tmp_path)
+
+
+def test_build_storage_auto_falls_back_to_local(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in (
+        "ZOLAI_TTS_R2_BUCKET",
+        "R2_BUCKET",
+        "AWS_BUCKET",
+        "ZOLAI_TTS_R2_ACCOUNT_ID",
+        "R2_ACCOUNT_ID",
+        "ZOLAI_TTS_R2_ACCESS_KEY_ID",
+        "R2_ACCESS_KEY_ID",
+        "AWS_ACCESS_KEY_ID",
+        "ZOLAI_TTS_R2_SECRET_ACCESS_KEY",
+        "R2_SECRET_ACCESS_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "ZOLAI_TTS_S3_BUCKET",
+        "ZOLAI_TTS_S3_ACCESS_KEY_ID",
+        "ZOLAI_TTS_S3_SECRET_ACCESS_KEY",
+        "ZOLAI_TTS_S3_ENDPOINT_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    secrets.clear()  # ensure session store is empty too
+    hub = storage.build_storage("auto", store_root=tmp_path)
+    assert hub.preferred == "local" and hub.active().name == "local"
+
+    # s3 became a valid backend name with the S3/R2 storage support; unconfigured
+    # it must fail loudly (RuntimeError), while unknown names stay ValueError.
+    with pytest.raises(RuntimeError, match="not configured"):
+        storage.build_storage("s3", store_root=tmp_path)
+    with pytest.raises(ValueError, match="local.*r2.*s3.*auto"):
+        storage.build_storage("gcs", store_root=tmp_path)

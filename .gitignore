@@ -56,3 +56,6 @@ tmp/
 
 # Batch TTS audio output (manifests stay tracked under manifests/)
 artifacts/
+
+# Separate Python 3.12 venv for Piper (local-only)
+.venv-piper312/

@@ -354,6 +354,59 @@ class Repository:
             session.refresh(row)
             return self.contribution_to_dict(row)
 
+    # ---------------------------------------------------------------- deletes
+
+    def delete_run(self, run_id: str) -> dict[str, Any] | None:
+        """Remove a run and its reviews; returns what to purge from storage."""
+        with self._session() as session:
+            row = session.get(Run, run_id)
+            if row is None:
+                return None
+            purge = {"object_key": row.object_key, "storage_backend": row.storage_backend}
+            for review in session.exec(select(Review).where(C(Review.run_id) == run_id)).all():
+                session.delete(review)
+            for event in session.exec(
+                select(UsageEvent).where(C(UsageEvent.run_id) == run_id)
+            ).all():
+                event.run_id = None  # keep the spend record, drop the dead link
+                session.add(event)
+            session.delete(row)
+            session.commit()
+            return purge
+
+    def delete_recording(self, rec_id: str) -> dict[str, Any] | None:
+        """Remove a recording and any contribution that depends on its audio."""
+        with self._session() as session:
+            row = session.get(Recording, rec_id)
+            if row is None:
+                return None
+            for contribution in session.exec(
+                select(Contribution).where(C(Contribution.recording_id) == rec_id)
+            ).all():
+                session.delete(contribution)
+            purge = {"object_key": row.object_key, "storage_backend": row.storage_backend}
+            session.delete(row)
+            session.commit()
+            return purge
+
+    def delete_contribution(self, contrib_id: str) -> dict[str, Any] | None:
+        """Remove a contribution and the recording it was made from."""
+        with self._session() as session:
+            row = session.get(Contribution, contrib_id)
+            if row is None:
+                return None
+            recording = session.get(Recording, row.recording_id) if row.recording_id else None
+            purge = (
+                {"object_key": recording.object_key, "storage_backend": recording.storage_backend}
+                if recording
+                else {"object_key": "", "storage_backend": "local"}
+            )
+            if recording is not None:
+                session.delete(recording)
+            session.delete(row)
+            session.commit()
+            return purge
+
     # ---------------------------------------------------------------- reviews
 
     def add_review(self, review: dict[str, Any]) -> dict[str, Any]:
@@ -490,39 +543,65 @@ class Repository:
                 .limit(25)
             ).all()
 
+        calls = int(totals_row[0] or 0)
+        priced_usd = round(float(totals_row[3] or 0.0), 6)
+        unpriced_calls = int(totals_row[4] or 0)
+        priced_calls = calls - unpriced_calls
+        if priced_calls > 0:
+            total_usd: float | None = priced_usd
+        elif calls == 0:
+            total_usd = 0.0
+        else:
+            total_usd = None
+
+        by_provider_rows = [
+            {
+                "provider": row[0],
+                "provider_name": row[0],
+                "model_slug": "",
+                "tier": row[1],
+                "calls": int(row[2] or 0),
+                "characters": int(row[3] or 0),
+                "audio_seconds": round(float(row[4] or 0.0), 3),
+                "cost_usd": round(float(row[5] or 0.0), 6),
+                "unpriced": int(row[6] or 0),
+                "unpriced_calls": int(row[6] or 0),
+            }
+            for row in by_provider
+        ]
+        by_model_rows = [
+            {
+                "provider": row[0],
+                "provider_name": row[0],
+                "model": row[1],
+                "model_slug": row[1],
+                "tier": row[2],
+                "calls": int(row[3] or 0),
+                "cost_usd": round(float(row[4] or 0.0), 6),
+                "unpriced": int(row[5] or 0),
+                "unpriced_calls": int(row[5] or 0),
+            }
+            for row in by_model
+        ]
         return {
             "window_days": days,
+            "days": days,
+            "since": since.isoformat(),
+            "calls": calls,
+            "characters": int(totals_row[1] or 0),
+            "audio_seconds": round(float(totals_row[2] or 0.0), 3),
+            "total_usd": total_usd,
+            "unpriced": unpriced_calls,
             "totals": {
-                "calls": int(totals_row[0] or 0),
+                "calls": calls,
                 "characters": int(totals_row[1] or 0),
                 "audio_seconds": round(float(totals_row[2] or 0.0), 3),
-                "cost_usd": round(float(totals_row[3] or 0.0), 6),
-                # Calls whose price is not published: spend here is a floor, not zero.
-                "unpriced_calls": int(totals_row[4] or 0),
+                "cost_usd": round(float(total_usd or 0.0), 6),
+                "priced_usd": priced_usd,
+                "unpriced_calls": unpriced_calls,
             },
-            "by_provider": [
-                {
-                    "provider": row[0],
-                    "tier": row[1],
-                    "calls": int(row[2] or 0),
-                    "characters": int(row[3] or 0),
-                    "audio_seconds": round(float(row[4] or 0.0), 3),
-                    "cost_usd": round(float(row[5] or 0.0), 6),
-                    "unpriced_calls": int(row[6] or 0),
-                }
-                for row in by_provider
-            ],
-            "by_model": [
-                {
-                    "provider": row[0],
-                    "model": row[1],
-                    "tier": row[2],
-                    "calls": int(row[3] or 0),
-                    "cost_usd": round(float(row[4] or 0.0), 6),
-                    "unpriced_calls": int(row[5] or 0),
-                }
-                for row in by_model
-            ],
+            "by_provider": by_provider_rows,
+            "by_model": by_model_rows,
         }
 
     def spend(self, since: datetime) -> float:

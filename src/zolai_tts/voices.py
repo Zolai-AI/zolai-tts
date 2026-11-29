@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,8 +32,13 @@ from typing import Any
 
 UPSTREAM = "rhasspy/piper-voices"
 HF_RESOLVE = "https://huggingface.co"
+HF_API = "https://huggingface.co/api"
 UPSTREAM_AS_OF = "2026-11-25"
 UPSTREAM_LANG_DIR = "en"
+INVENTORY_CACHE_FILE = ".inventory.json"
+INVENTORY_TTL_SECONDS = 7 * 24 * 3600
+INVENTORY_TIMEOUT_SECONDS = 20.0
+INVENTORY_MAX_PAGES = 12
 
 
 def piper_voices_dir() -> Path:
@@ -55,15 +62,22 @@ class VoiceSpec:
     """One official upstream Piper voice (locale/speaker/quality triple)."""
 
     name: str  # e.g. "en_US-lessac-medium"
-    locale: str  # "en_US" | "en_GB"
+    locale: str  # "en_US" | "en_GB" | "my_MM" ...
     speaker: str  # e.g. "lessac"
     quality: str  # "low" | "medium" | "high"
     approx_bytes: int = 0
+    lang: str = ""  # upstream top-level directory, e.g. "en" | "my"
+
+    def __post_init__(self) -> None:
+        if not self.lang:
+            # Frozen dataclass: use object.__setattr__ for the derived default.
+            object.__setattr__(self, "lang", self.locale.split("_")[0])
 
     @property
     def remote_path(self) -> str:
+        lang = self.lang or UPSTREAM_LANG_DIR
         return (
-            f"{UPSTREAM}/resolve/main/{UPSTREAM_LANG_DIR}"
+            f"{UPSTREAM}/resolve/main/{lang}"
             f"/{self.locale}/{self.speaker}/{self.quality}/{self.name}"
         )
 
@@ -74,6 +88,7 @@ class VoiceSpec:
         return {
             "name": self.name,
             "locale": self.locale,
+            "lang": self.lang or UPSTREAM_LANG_DIR,
             "speaker": self.speaker,
             "quality": self.quality,
             "approx_bytes": self.approx_bytes,
@@ -141,20 +156,158 @@ DEFAULT_SET: tuple[str, ...] = (
 _INDEX = {v.name: v for v in OFFICIAL_VOICES}
 
 
+def _parse_inventory_entries(entries: list[dict[str, Any]]) -> list[VoiceSpec]:
+    """Convert HF tree entries into VoiceSpecs (only ``.onnx`` model files)."""
+    specs: list[VoiceSpec] = []
+    for entry in entries:
+        if entry.get("type") != "file":
+            continue
+        path = str(entry.get("path", ""))
+        if not path.endswith(".onnx"):
+            continue
+        parts = path.split("/")
+        if len(parts) != 5:
+            continue
+        lang, locale, speaker, quality, filename = parts
+        name = filename[: -len(".onnx")]
+        size = int(entry.get("size") or 0)
+        specs.append(VoiceSpec(name, locale, speaker, quality, size, lang))
+    specs.sort(key=lambda s: (s.locale, s.speaker, s.quality, s.name))
+    return specs
+
+
+def fetch_remote_inventory(*, timeout: float = INVENTORY_TIMEOUT_SECONDS) -> list[VoiceSpec]:
+    """List every upstream voice via the HF tree API (follows cursor pagination)."""
+    url = f"{HF_API}/models/{UPSTREAM}/tree/main?recursive=true&pagination_limit=1000"
+    collected: list[dict[str, Any]] = []
+    for _page in range(INVENTORY_MAX_PAGES):
+        request = urllib.request.Request(  # noqa: S310 - fixed https constant host
+            url, headers={"User-Agent": "zolai-tts-voices/1.0", "Accept": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+            payload = json.loads(response.read().decode("utf-8", errors="replace"))
+            link = response.headers.get("Link", "")
+        if isinstance(payload, list):
+            collected.extend(payload)
+        match = re.search(r'<([^>]+)>;\s*rel="next"', link)
+        if not match:
+            break
+        url = match.group(1)
+    return _parse_inventory_entries(collected)
+
+
+def _inventory_cache_path(voices_dir: Path) -> Path:
+    return voices_dir / INVENTORY_CACHE_FILE
+
+
+_MEMORY_INVENTORY: dict[str, Any] = {"key": None, "payload": None}
+
+
+def _remote_inventory_cached(root: Path, *, refresh: bool, timeout: float) -> dict[str, Any]:
+    key = f"{root}"
+    if (
+        not refresh
+        and _MEMORY_INVENTORY["key"] == key
+        and isinstance(_MEMORY_INVENTORY["payload"], dict)
+        and time.time() - float(_MEMORY_INVENTORY["payload"].get("fetched_at", 0))
+        < INVENTORY_TTL_SECONDS
+    ):
+        return _MEMORY_INVENTORY["payload"]
+    payload = remote_inventory(voices_dir=root, refresh=refresh, timeout=timeout)
+    _MEMORY_INVENTORY["key"] = key
+    _MEMORY_INVENTORY["payload"] = payload
+    return payload
+
+
+def load_cached_inventory(voices_dir: Path) -> tuple[list[VoiceSpec], float] | None:
+    """Read the disk-cached inventory: (specs, fetched_at) or None when absent."""
+    path = _inventory_cache_path(voices_dir)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        fetched_at = float(data.get("fetched_at", 0))
+        specs = _parse_inventory_entries(
+            [
+                {"type": "file", "path": row["path"], "size": row.get("size", 0)}
+                for row in data.get("voices", [])
+            ]
+        )
+        if not specs or fetched_at <= 0:
+            return None
+        return specs, fetched_at
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_cached_inventory(voices_dir: Path, specs: list[VoiceSpec]) -> None:
+    path = _inventory_cache_path(voices_dir)
+    payload = {
+        "fetched_at": time.time(),
+        "upstream": UPSTREAM,
+        "voices": [
+            {
+                "path": f"{s.lang}/{s.locale}/{s.speaker}/{s.quality}/{s.name}.onnx",
+                "size": s.approx_bytes,
+            }
+            for s in specs
+        ],
+    }
+    try:
+        tmp = Path(str(path) + ".part")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def remote_inventory(
+    *,
+    voices_dir: Path | None = None,
+    refresh: bool = False,
+    timeout: float = INVENTORY_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Full upstream library (all languages) with cache + offline fallback.
+
+    Never raises: on network failure it serves the disk cache (any age) and
+    finally the hardcoded English official set.
+    """
+    root = voices_dir or piper_voices_dir()
+    cached = None if refresh else load_cached_inventory(root)
+    if cached is not None and time.time() - cached[1] < INVENTORY_TTL_SECONDS:
+        return {"voices": cached[0], "source": "cache", "fetched_at": cached[1]}
+    try:
+        specs = fetch_remote_inventory(timeout=timeout)
+        if specs:
+            save_cached_inventory(root, specs)
+            return {"voices": specs, "source": "remote", "fetched_at": time.time()}
+        raise RuntimeError("empty inventory response")
+    except Exception:
+        if cached is not None:
+            return {"voices": cached[0], "source": "cache-stale", "fetched_at": cached[1]}
+        return {"voices": list(OFFICIAL_VOICES), "source": "official", "fetched_at": 0.0}
+
+
 def known_voices() -> list[dict[str, Any]]:
     """Official voice inventory (metadata only, no network)."""
     return [v.to_dict() for v in OFFICIAL_VOICES]
 
 
 def find(name: str) -> VoiceSpec | None:
-    return _INDEX.get(name)
+    if name in _INDEX:
+        return _INDEX[name]
+    inventory = _remote_inventory_cached(
+        piper_voices_dir(), refresh=False, timeout=INVENTORY_TIMEOUT_SECONDS
+    )
+    for spec in inventory["voices"]:
+        if spec.name == name:
+            return spec
+    return None
 
 
 def installed(name: str, *, voices_dir: Path | None = None) -> dict[str, Any] | None:
-    """Return {path, bytes, ...} when both .onnx and .onnx.json exist locally."""
-    spec = _INDEX.get(name)
-    if spec is None:
-        return None
+    """Return {path, bytes, ...} when both .onnx and .onnx.json exist locally.
+
+    Works for any voice name (official set or full upstream library).
+    """
     root = voices_dir or piper_voices_dir()
     onnx = root / f"{name}.onnx"
     meta = root / f"{name}.onnx.json"
@@ -173,13 +326,47 @@ def installed(name: str, *, voices_dir: Path | None = None) -> dict[str, Any] | 
     }
 
 
-def status(*, voices_dir: Path | None = None) -> dict[str, Any]:
-    """Install state for every official voice — drives the UI download panel."""
+def status(
+    *,
+    voices_dir: Path | None = None,
+    all_languages: bool = False,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Install state for every official voice — drives the UI download panel.
+
+    ``all_languages=True`` merges the full upstream library (every language,
+    fetched from HF with a 7-day disk cache) so non-English voices are listed
+    too. Network failures fall back to cache, then to the English official set.
+    """
     root = voices_dir or piper_voices_dir()
+    inventory_source = "official"
+    inventory_fetched = 0.0
+    if all_languages:
+        inventory = _remote_inventory_cached(
+            root, refresh=refresh, timeout=INVENTORY_TIMEOUT_SECONDS
+        )
+        specs = list(inventory["voices"])
+        inventory_source = str(inventory["source"])
+        inventory_fetched = float(inventory["fetched_at"])
+        # Official set first (stable order), then the rest alphabetically.
+        official_names = {v.name for v in OFFICIAL_VOICES}
+        specs = [v for v in specs if v.name in official_names] + [
+            v for v in specs if v.name not in official_names
+        ]
+    else:
+        specs = list(OFFICIAL_VOICES)
     rows = []
-    for spec in OFFICIAL_VOICES:
+    for spec in specs:
         local = installed(spec.name, voices_dir=root)
-        rows.append({**spec.to_dict(), "installed": local is not None, "local": local})
+        rows.append(
+            {
+                **spec.to_dict(),
+                "installed": local is not None,
+                "installed_path": local["path"] if local else None,
+                "local": local,
+            }
+        )
+    languages = sorted({str(r["lang"]) for r in rows})
     return {
         "ok": True,
         "voices_dir": str(root),
@@ -194,6 +381,9 @@ def status(*, voices_dir: Path | None = None) -> dict[str, Any]:
         "voices": rows,
         "installed_count": sum(1 for r in rows if r["installed"]),
         "total_count": len(rows),
+        "languages": languages,
+        "inventory_source": inventory_source,
+        "inventory_fetched_at": inventory_fetched,
     }
 
 
@@ -230,7 +420,14 @@ def download(
     """
     spec = _INDEX.get(name)
     if spec is None:
-        raise ValueError(f"Unknown voice {name!r}. Official set: {', '.join(sorted(_INDEX))}")
+        inventory = _remote_inventory_cached(
+            voices_dir or piper_voices_dir(), refresh=False, timeout=INVENTORY_TIMEOUT_SECONDS
+        )
+        spec = next((s for s in inventory["voices"] if s.name == name), None)
+    if spec is None:
+        raise ValueError(
+            f"Unknown voice {name!r}. Not in the official set or the upstream library."
+        )
     root = voices_dir or piper_voices_dir()
     getter = fetch or _default_fetch
     written: dict[str, int] = {}
