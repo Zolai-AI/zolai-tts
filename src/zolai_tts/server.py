@@ -896,6 +896,8 @@ def create_app() -> FastAPI:
         text = str(payload.get("text") or "").strip()
         if not text:
             return _err("text is required.")
+        if len(text) > MAX_TEXT:
+            return _err(f"Text exceeds the {MAX_TEXT}-character limit.", status=422)
         provider = str(payload.get("provider") or "piper").strip().lower()
         voice = str(payload.get("voice") or "").strip()
         model = str(payload.get("model") or "").strip() or None
@@ -966,7 +968,7 @@ def create_app() -> FastAPI:
                 engine = get_provider(provider, **options)
                 result = engine.synthesize(request_text, voice, cached_path)
             except Exception as exc:  # noqa: BLE001
-                return _err(str(exc), status=500)
+                return _err(str(exc), status=502)
 
             duration_seconds = float(getattr(result, "duration_seconds", 0.0) or 0.0)
             runtime = getattr(result, "runtime", None)

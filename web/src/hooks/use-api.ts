@@ -258,6 +258,39 @@ export function useCoreVoicesQuery(enabled = true) {
   return useQuery({ queryKey: queryKeys.coreVoices, queryFn: api.coreVoices, enabled, staleTime: 30_000 })
 }
 
+/** Search core lexicon words for TTS practice. */
+export function useCoreLexiconSearchQuery(q: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.coreLexiconSearch(q),
+    queryFn: () => api.coreLexiconSearch(q),
+    enabled: enabled && q.trim().length > 0,
+    staleTime: 30_000,
+  })
+}
+
+/** Lookup a single core lexicon word. */
+export function useCoreLexiconWordQuery(word: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.coreLexiconWord(word),
+    queryFn: () => api.coreLexiconWord(word),
+    enabled: enabled && word.trim().length > 0,
+    staleTime: 60_000,
+  })
+}
+
+/** Fetch sentences from core for TTS practice. */
+export function useCoreSentencesQuery(
+  opts: { q?: string; limit?: number; offset?: number; language?: string } = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: queryKeys.coreSentences(opts.q, opts.limit, opts.offset, opts.language),
+    queryFn: () => api.coreSentences(opts.q, opts.limit, opts.offset, opts.language),
+    enabled,
+    staleTime: 30_000,
+  })
+}
+
 export function useCoreGenerationsQuery(batchId = '', enabled = true) {
   return useQuery({
     queryKey: queryKeys.coreGenerations(batchId),

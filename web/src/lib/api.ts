@@ -1,7 +1,10 @@
 import type {
   BudgetLimits,
   CoreGenerationsResponse,
+  CoreLexiconSearchResponse,
+  CoreLexiconWordResponse,
   CoreProvidersResponse,
+  CoreSentencesResponse,
   CoreStatus,
   CoreSyncResponse,
   CoreVoicesResponse,
@@ -166,6 +169,20 @@ export const api = {
     }),
   coreSync: () =>
     request<CoreSyncResponse>('/api/core/sync', { method: 'POST' }),
+  coreLexiconSearch: (q?: string, cursor?: string) =>
+    request<CoreLexiconSearchResponse>('/api/core/lexicon/search', {
+      method: 'GET',
+      params: { q, cursor },
+    }),
+  coreLexiconWord: (word: string) =>
+    request<CoreLexiconWordResponse>('/api/core/lexicon/word/' + word, {
+      method: 'GET',
+    }),
+  coreSentences: (q?: string, limit?: number, offset?: number, language?: string) =>
+    request<CoreSentencesResponse>('/api/core/sentences', {
+      method: 'GET',
+      params: { q: q || undefined, limit: limit || undefined, offset: offset || undefined, language: language || undefined },
+    }),
   registerVoice: (payload: {
     voice_key: string
     provider: string
@@ -211,7 +228,11 @@ export const queryKeys = {
   coreGenerations: (batchId = '') => ['core-generations', batchId] as const,
   coreProviders: ['core-providers'] as const,
   styles: (provider = '') => ['styles', provider] as const,
+  coreLexiconSearch: (q?: string, cursor?: string) => ['core-lexicon-search', q, cursor] as const,
+  coreLexiconWord: (word: string) => ['core-lexicon-word', word] as const,
+  coreSentences: (q?: string, limit?: number, offset?: number, language?: string) => ['core-sentences', q, limit, offset, language] as const,
 }
+
 
 /** Format helpers shared by the studio panels. */
 export function formatBytes(value: number | null | undefined): string {
