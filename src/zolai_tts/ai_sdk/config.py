@@ -21,7 +21,7 @@ PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
         "base_url": None,
         "api_key_envs": (),
         "response_format": "wav",
-        "language": "ted",
+        "language": "ctd",
     },
     "gemini": {
         "model": "gemini-2.5-flash-preview-tts",

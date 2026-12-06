@@ -18,8 +18,8 @@ from zolai_tts.inference.base import ProviderError, SynthesisResult, register_pr
 
 OPENROUTER_DEFAULT_MODEL = "openai/gpt-4o-mini-tts"
 OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
-OPENROUTER_LANGUAGES = frozenset({"ted", "zolai", "zomi", "en"})
-OPENROUTER_ZOLAI_LANGUAGES = frozenset({"ted", "zolai", "zomi"})
+OPENROUTER_LANGUAGES = frozenset({"ctd", "zolai", "zomi", "en"})
+OPENROUTER_ZOLAI_LANGUAGES = frozenset({"ctd", "zolai", "zomi"})
 
 _ZOLAI_WARNING = (
     "OpenRouter TTS routes to hosted models with no native Tedim/Zolai/Zomi support; "

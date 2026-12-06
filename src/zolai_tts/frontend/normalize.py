@@ -30,7 +30,7 @@ class NormalizationResult:
     provenance: list[str] = field(default_factory=list)
 
 
-def _core_normalize(text: str, *, language: str = "ted") -> str | None:
+def _core_normalize(text: str, *, language: str = "ctd") -> str | None:
     try:
         from zolai.tts import normalize_text as _normalize_text
 
@@ -39,7 +39,7 @@ def _core_normalize(text: str, *, language: str = "ted") -> str | None:
         return None
 
 
-def normalize_with_provenance(text: str, *, language: str = "ted") -> NormalizationResult:
+def normalize_with_provenance(text: str, *, language: str = "ctd") -> NormalizationResult:
     """Return normalized text with an auditable provenance trail."""
     core = _core_normalize(text, language=language)
     if core is not None:
@@ -80,6 +80,6 @@ def normalize_with_provenance(text: str, *, language: str = "ted") -> Normalizat
     )
 
 
-def normalize(text: str, *, language: str = "ted") -> str:
+def normalize(text: str, *, language: str = "ctd") -> str:
     """Return normalized text; see :func:`normalize_with_provenance`."""
     return normalize_with_provenance(text, language=language).text

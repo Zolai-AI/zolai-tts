@@ -119,6 +119,6 @@ def synthesize_speech(request: AudioRequest) -> AudioResult:
         response_format=request.config.response_format,
         metadata={
             "base_url": request.config.base_url,
-            "experimental": str(request.config.language in {"ted", "zolai", "zomi"}),
+            "experimental": str(request.config.language in {"ctd", "zolai", "zomi"}),
         },
     )

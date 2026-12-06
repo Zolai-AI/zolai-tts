@@ -20,7 +20,7 @@ _GRAPHEME_UNITS = set(DIGRAPHS) | {"aw"}
 _TONE_DIACRITICS = {"\u0301", "\u0300", "\u0302", "\u0304", "\u030b"}
 
 
-def _core_g2p(text: str, *, language: str = "ted") -> str | None:
+def _core_g2p(text: str, *, language: str = "ctd") -> str | None:
     try:
         from zolai.tts import g2p as _g2p
 
@@ -50,7 +50,7 @@ def _segment(token: str) -> list[str]:
     return [unicodedata.normalize("NFC", grapheme) for grapheme in out]
 
 
-def g2p(text: str, *, language: str = "ted") -> str:
+def g2p(text: str, *, language: str = "ctd") -> str:
     """Return space-joined graphemes."""
     core = _core_g2p(text, language=language)
     if core is not None:

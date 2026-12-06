@@ -1678,7 +1678,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--live", action="store_true", help="Perform a real API request (uses quota)."
     )
     smoke.add_argument("--voice", default="Kore")
-    smoke.add_argument("--language", default="zolai", choices=["ted", "zolai", "zomi", "en"])
+    smoke.add_argument("--language", default="zolai", choices=["ctd", "zolai", "zomi", "en"])
     smoke.add_argument("--model", default=None, help="Optional Gemini model override")
     smoke.set_defaults(func=cmd_gemini_smoke)
 
@@ -1689,7 +1689,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--live", action="store_true", help="Perform a real API request (uses quota/credits)."
     )
     or_smoke.add_argument("--voice", default="alloy")
-    or_smoke.add_argument("--language", default="en", choices=["ted", "zolai", "zomi", "en"])
+    or_smoke.add_argument("--language", default="en", choices=["ctd", "zolai", "zomi", "en"])
     or_smoke.add_argument("--model", default=None, help="Optional OpenRouter model id")
     or_smoke.add_argument("--base-url", default=None, help="Optional OpenAI-compatible base URL")
     or_smoke.add_argument("--response-format", default="mp3")

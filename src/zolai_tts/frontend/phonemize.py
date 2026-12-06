@@ -14,7 +14,7 @@ _ESPEAK_LANGUAGE = "en-us"
 def _core_phonemize(
     text: str,
     *,
-    language: str = "ted",
+    language: str = "ctd",
     backend: str = "auto",
     lexicon: Mapping[str, str] | None = None,
 ) -> str | None:
@@ -34,7 +34,7 @@ def _core_phonemize(
 def phonemize(
     text: str,
     *,
-    language: str = "ted",
+    language: str = "ctd",
     backend: str = "auto",
     lexicon: Mapping[str, str] | None = None,
 ) -> str:

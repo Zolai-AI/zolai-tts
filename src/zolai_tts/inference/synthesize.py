@@ -79,7 +79,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--text-file", type=Path)
     parser.add_argument("--provider", choices=("piper", "gemini", "openrouter", "mms"))
     parser.add_argument("--voice")
-    parser.add_argument("--language", choices=("ted", "zolai", "zomi", "en"))
+    parser.add_argument("--language", choices=("ctd", "zolai", "zomi", "en"))
     parser.add_argument(
         "--model",
         help="Provider model id (e.g. gemini-2.5-flash-preview-tts, openai/gpt-4o-mini-tts)",
@@ -120,7 +120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"Unknown provider {provider!r}. "
                 "Available providers: gemini, mms, openrouter, piper"
             )
-        language = args.language or config.get("language") or "ted"
+        language = args.language or config.get("language") or "ctd"
         voice = args.voice or config.get("voice")
         model = args.model or config.get("model")
         base_url = args.base_url or config.get("base_url")

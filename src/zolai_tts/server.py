@@ -417,7 +417,7 @@ def create_app() -> FastAPI:
             "audio_extensions": sorted(MIME_BY_EXT),
             "recording_mimes": list(RECORDING_MIMES),
             "languages": [
-                {"code": "ted", "label": "Tedim Zolai", "status": "primary"},
+                {"code": "ctd", "label": "Tedim Zolai", "status": "primary"},
                 {"code": "en", "label": "English", "status": "bridge"},
                 {"code": "my", "label": "Burmese", "status": "experimental"},
                 {"code": "mni", "label": "Manipuri/Meitei", "status": "experimental"},
