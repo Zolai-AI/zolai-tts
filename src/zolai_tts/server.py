@@ -871,11 +871,11 @@ def create_app() -> FastAPI:
         phonemes = ""
         phoneme_error: str | None = None
         try:
-            phonemes = phonemize(normalized, language)
+            phonemes = phonemize(normalized, language=language)
         except Exception as exc:  # noqa: BLE001
             phoneme_error = str(exc)
 
-        graphemes = g2p(normalized, language)
+        graphemes = g2p(normalized, language=language)
         vowels_found = sorted({ch for ch in normalized.lower() if ch in "aeiouɛɔ"})
         vowel_ref = {
             "a": {"name": "open front", "example": "father"},
