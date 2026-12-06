@@ -864,7 +864,9 @@ def create_app() -> FastAPI:
         if not text.strip():
             return _err("text is required.")
 
-        normalized, provenance = normalize_with_provenance(text)
+        norm_result = normalize_with_provenance(text, language=language)
+        normalized = norm_result.text
+        provenance = norm_result.provenance
         changed = normalized != text
         phonemes = ""
         phoneme_error: str | None = None
