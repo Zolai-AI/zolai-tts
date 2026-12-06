@@ -17,7 +17,7 @@ export default defineConfig({
     port: 5174,
     proxy: {
       '/api': {
-        target: process.env.ZOLAI_TTS_API ?? 'http://127.0.0.1:8001',
+        target: process.env.ZOLAI_TTS_API ?? 'http://127.0.0.1:7860',
         changeOrigin: true,
       },
     },
