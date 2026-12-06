@@ -66,7 +66,7 @@ export function ContributePanel({ languages }: { languages: { code: string; labe
   const contribute = useContributeMutation()
   const [promptKey, setPromptKey] = useState(PROMPTS[0].label)
   const [alias, setAlias] = useState('')
-  const [language, setLanguage] = useState('ted')
+  const [language, setLanguage] = useState('ctd')
   const [license, setLicense] = useState('cc-by-4.0')
   const [note, setNote] = useState('')
   const [consent, setConsent] = useState(false)

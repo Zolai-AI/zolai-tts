@@ -102,9 +102,8 @@ const CUSTOM = '__custom__'
 const STUDIO_STORAGE_KEY = 'zolai-tts-studio-v1'
 
 const DEFAULT_LANGUAGES: { code: string; label: string }[] = [
-  { code: 'ted', label: 'Tedim' },
-  { code: 'zolai', label: 'Zolai' },
-  { code: 'zomi', label: 'Zomi' },
+  { code: 'ctd', label: 'Tedim / Zolai / Zomi (ctd)' },
+  
   { code: 'en', label: 'English' },
 ]
 
@@ -262,7 +261,7 @@ function StudioView() {
         provider: providerName,
         model: model || null,
         voice: voiceId,
-        language: lang || 'ted',
+        language: lang || 'ctd',
         response_format: 'mp3',
         dry_run: false,
       })

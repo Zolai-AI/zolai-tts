@@ -109,7 +109,7 @@ function defaultState(provider: string): PlaygroundState {
   return {
     provider,
     model: '',
-    language: 'ted',
+    language: 'ctd',
     bridge: 'auto',
     speakers: [defaultSpeaker(0), defaultSpeaker(1)],
     lines: [
@@ -646,8 +646,7 @@ export function PlaygroundPanel({ providers }: { providers: ProviderInfo[] }) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="ted">Tedim Zolai (ted)</SelectItem>
-                  <SelectItem value="ctd">Chin Tedim (ctd)</SelectItem>
+                  <SelectItem value="ctd">Tedim Zolai / Zomi (ctd)</SelectItem>
                   <SelectItem value="en">English (en)</SelectItem>
                   <SelectItem value="my">Myanmar (my)</SelectItem>
                 </SelectContent>
