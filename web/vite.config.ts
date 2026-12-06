@@ -21,6 +21,26 @@ export default defineConfig({
         changeOrigin: true,
       },
     },
+    // SPA fallback: serve index.html for client-side routes so refreshing
+    // pages like /tts doesn't 404 in the Vite dev server.
+    configureServer: (server) => {
+      server.middlewares.use((req, res, next) => {
+        // Skip API proxy paths — let the proxy handle them.
+        if (req.url?.startsWith('/api')) {
+          return next()
+        }
+        // Skip static asset requests (files with extensions).
+        if (req.url?.includes('.')) {
+          return next()
+        }
+        // Everything else is a client-side route: serve index.html.
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'text/html')
+        res.end(require('fs').readFileSync(
+          path.resolve(import.meta.dirname, './index.html')
+        ))
+      })
+    },
   },
   build: {
     outDir: 'dist',
