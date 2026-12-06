@@ -8,10 +8,13 @@ import {
   ChevronRight,
   CircleCheck,
   Clock,
+  Database,
   Languages,
+  ListPlus,
   Loader2,
   Pause,
   Play,
+  Search,
   Plus,
   RotateCcw,
   Save,
@@ -46,6 +49,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import {
   useCatalogsQueries,
   useClearPreviewsMutation,
+  useCoreLexiconSearchQuery,
+  useCoreSentencesQuery,
   usePreviewMutation,
   useStylesQuery,
   useSynthesizeMutation,
@@ -147,6 +152,195 @@ const STYLE_EMOJI: Record<string, string> = {
   angry: '🔥',
   fearful: '😨',
   hopeful: '🌱',
+}
+
+/* ------------------------------------------------------ core data browser -- */
+
+function CoreDataBrowser({
+  onUseText,
+}: {
+  onUseText: (text: string) => void
+}) {
+  const [tab, setTab] = useState<'words' | 'sentences'>('words')
+  const [wordQuery, setWordQuery] = useState('')
+  const [sentenceQuery, setSentenceQuery] = useState('')
+  const [submittedWord, setSubmittedWord] = useState('')
+  const [submittedSentence, setSubmittedSentence] = useState('')
+
+  const words = useCoreLexiconSearchQuery(submittedWord, submittedWord.trim().length > 0)
+  const sentences = useCoreSentencesQuery(
+    { q: submittedSentence || undefined, limit: 20 },
+    true,
+  )
+
+  const wordItems = (words.data?.items ?? []) as Array<{
+    headword?: string
+    word?: string
+    definition?: string
+    gloss?: string
+    english?: string
+    pos?: string
+    part_of_speech?: string
+  }>
+  const sentenceItems = (sentences.data?.items ?? []) as Array<{
+    id?: string | number
+    text: string
+    translation?: string | null
+    source?: string | null
+  }>
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Database className="size-4" /> Core words &amp; sentences
+        </CardTitle>
+        <CardDescription>
+          Pull words and sentences from Zolai Core, then send them straight into the playground for TTS testing.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex gap-2">
+          <Button
+            size="sm"
+            variant={tab === 'words' ? 'default' : 'outline'}
+            onClick={() => setTab('words')}
+          >
+            <BookOpen className="size-4" /> Words
+          </Button>
+          <Button
+            size="sm"
+            variant={tab === 'sentences' ? 'default' : 'outline'}
+            onClick={() => setTab('sentences')}
+          >
+            <Languages className="size-4" /> Sentences
+          </Button>
+        </div>
+
+        {tab === 'words' ? (
+          <div className="space-y-2">
+            <div className="flex gap-2">
+              <Input
+                value={wordQuery}
+                onChange={(e) => setWordQuery(e.target.value)}
+                placeholder="Search Zolai word… (e.g. lungdam, inn)"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setSubmittedWord(wordQuery.trim())
+                }}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setSubmittedWord(wordQuery.trim())}
+                disabled={!wordQuery.trim() || words.isFetching}
+              >
+                {words.isFetching ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
+              </Button>
+            </div>
+            {words.isError ? (
+              <p className="text-destructive text-xs">Could not load from core: {words.error.message}</p>
+            ) : null}
+            <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-1">
+              {wordItems.length === 0 ? (
+                <p className="text-muted-foreground px-2 py-3 text-xs">
+                  {submittedWord ? 'No words found.' : 'Search a word to load it from core.'}
+                </p>
+              ) : (
+                wordItems.map((item, idx) => {
+                  const headword = String(item.headword || item.word || '').trim()
+                  const gloss = String(item.definition || item.gloss || item.english || '').trim()
+                  const pos = String(item.pos || item.part_of_speech || '').trim()
+                  if (!headword) return null
+                  return (
+                    <div
+                      key={`${headword}-${idx}`}
+                      className="hover:bg-muted/60 flex items-start justify-between gap-2 rounded px-2 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-sm">{headword}</span>
+                          {pos ? <Badge variant="outline" className="text-[10px]">{pos}</Badge> : null}
+                        </div>
+                        {gloss ? <p className="text-muted-foreground truncate text-xs">{gloss}</p> : null}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="shrink-0"
+                        onClick={() => onUseText(headword)}
+                        title="Use in playground"
+                      >
+                        <ListPlus className="size-4" />
+                      </Button>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="flex gap-2">
+              <Input
+                value={sentenceQuery}
+                onChange={(e) => setSentenceQuery(e.target.value)}
+                placeholder="Filter sentences (optional)…"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setSubmittedSentence(sentenceQuery.trim())
+                }}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setSubmittedSentence(sentenceQuery.trim())}
+                disabled={sentences.isFetching}
+              >
+                {sentences.isFetching ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
+              </Button>
+            </div>
+            {sentences.isError ? (
+              <p className="text-destructive text-xs">Could not load sentences: {sentences.error.message}</p>
+            ) : null}
+            <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-1">
+              {sentenceItems.length === 0 ? (
+                <p className="text-muted-foreground px-2 py-3 text-xs">
+                  {sentences.isLoading ? 'Loading sentences…' : 'No sentences available from core.'}
+                </p>
+              ) : (
+                sentenceItems.map((item, idx) => (
+                  <div
+                    key={`${item.id ?? idx}`}
+                    className="hover:bg-muted/60 flex items-start justify-between gap-2 rounded px-2 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm">{item.text}</p>
+                      {item.translation ? (
+                        <p className="text-muted-foreground truncate text-xs">{item.translation}</p>
+                      ) : null}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="shrink-0"
+                      onClick={() => onUseText(item.text)}
+                      title="Use in playground"
+                    >
+                      <ListPlus className="size-4" />
+                    </Button>
+                  </div>
+                ))
+              )}
+            </div>
+            {sentences.data?.source === 'unavailable' ? (
+              <p className="text-muted-foreground text-xs">
+                Core sentence endpoint unavailable; showing empty list. You can still type text manually.
+              </p>
+            ) : null}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
 }
 
 /* ---------------------------------------------------------------- panel -- */
@@ -347,6 +541,36 @@ export function PlaygroundPanel({ providers }: { providers: ProviderInfo[] }) {
       setAnalyzing(false)
     }
   }, [analyzeText, state.language])
+
+  const addTextFromCore = useCallback((text: string) => {
+    const clean = text.trim()
+    if (!clean) return
+    setState((current) => {
+      const speakerId = current.speakers[0]?.id ?? ''
+      if (current.lines.length === 1 && !current.lines[0].text.trim()) {
+        return {
+          ...current,
+          lines: [
+            {
+              ...current.lines[0],
+              text: clean,
+              speakerId: current.lines[0].speakerId || speakerId,
+            },
+          ],
+        }
+      }
+      if (current.lines.length >= MAX_LINES) return current
+      return {
+        ...current,
+        lines: [
+          ...current.lines,
+          { id: uid('ln'), speakerId, text: clean },
+        ],
+      }
+    })
+    setAnalyzeText(clean)
+    toast.success('Added to playground')
+  }, [])
 
   const catalog = catalogByProvider[state.provider]
   const busy = preview.isPending
@@ -628,6 +852,8 @@ export function PlaygroundPanel({ providers }: { providers: ProviderInfo[] }) {
           </Collapsible>
         </CardContent>
       </Card>
+
+      <CoreDataBrowser onUseText={addTextFromCore} />
 
       <Card>
         <CardHeader className="pb-3">

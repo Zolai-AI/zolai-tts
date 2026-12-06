@@ -70,7 +70,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 #: Language codes that mean "this text is Zolai and needs the bridge".
-ZOLAI_LANGUAGE_CODES = frozenset({"ted", "zol", "zom", "tedim", "zolai", "zomi"})
+ZOLAI_LANGUAGE_CODES = frozenset({"ctd"})
 
 # --- grapheme → IPA tables (see module docstring for sources) ---------------
 

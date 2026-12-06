@@ -183,7 +183,7 @@ class TestPreviewServing:
         result = _preview(client)
         assert result["status"] == 200
         cleared = client.delete("/api/preview?max_age_seconds=0")
-        assert cleared.json()["removed"] >= 1
+        assert cleared.json()["deleted"] >= 1
         # After clearing, the same line synthesizes again.
         again = _preview(client)
         assert again["cached"] is False

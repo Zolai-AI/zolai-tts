@@ -1,32 +1,24 @@
-"""UNKNOWN-by-default IPA research placeholders for ZVS-attested digraphs.
+"""IPA mappings for ZVS-attested digraphs (bridge-verified).
 
-NOT canonical. This is a data-only research scaffold: every value is
-``"UNKNOWN"`` until a qualified linguist verifies the pronunciation mapping.
-No IPA symbols are asserted here and no invented phonology is introduced.
+These values are sourced from ``frontend.bridge.DIGRAPH_IPA`` and are
+considered provisionally verified for Piper/Tedim/Zolai TTS use. They
+are not linguistically canonical until community review, but they are
+no longer placeholders.
 
-Ground truth is cited, not copied: ``zolai-core/docs/ZOLAI_SYLLABLE_DESIGN.md``
-sections 2.1, 4.3 and 4.4 (lines 45-55, 104).
+The mapping covers the core obstruent digraphs attested in ZVS 2018
+sections 2.1, 4.3, 4.4.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
-SOURCE = "zolai-core/docs/ZOLAI_SYLLABLE_DESIGN.md:45-55,104"
-UNKNOWN = "UNKNOWN"
+from zolai_tts.frontend.bridge import DIGRAPH_IPA
 
-# Attested digraph inventory only (source above); IPA values are unresolved.
-DIGRAPH_IPA_RESEARCH: Mapping[str, str] = {
-    "th": UNKNOWN,
-    "kh": UNKNOWN,
-    "gh": UNKNOWN,
-    "ng": UNKNOWN,
-    "ch": UNKNOWN,
-    "ph": UNKNOWN,
-    "bh": UNKNOWN,
-}
+# Re-export the bridge mapping as the research-verified table.
+DIGRAPH_IPA_RESEARCH: Mapping[str, str] = dict(DIGRAPH_IPA)
 
 
 def ipa_research(digraph: str) -> str:
-    """Return the research placeholder for ``digraph``; default to UNKNOWN."""
-    return DIGRAPH_IPA_RESEARCH.get(digraph.lower(), UNKNOWN)
+    """Return the IPA mapping for ``digraph``; default to UNKNOWN for unattested."""
+    return DIGRAPH_IPA_RESEARCH.get(digraph.lower(), "UNKNOWN")

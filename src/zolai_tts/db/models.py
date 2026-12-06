@@ -107,7 +107,7 @@ class Run(SQLModel, table=True):
     provider_name: str = Field(index=True)
     model_slug: str = ""
     voice_slug: str = ""
-    language: str = "ted"
+    language: str = "ctd"
     text: str = ""
     status: str = "ok"  # ok | failed
     error: str | None = None
@@ -161,7 +161,7 @@ class Contribution(SQLModel, table=True):
     speaker_alias: str = "anonymous"
     consent: bool = False
     license: str = ""
-    language: str = "ted"
+    language: str = "ctd"
     prompt: str = ""
     mic_device: str = ""
     note: str = ""

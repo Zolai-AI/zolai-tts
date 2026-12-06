@@ -301,7 +301,7 @@ class Repository:
             row.speaker_alias = record.get("speaker_alias") or "anonymous"
             row.consent = bool(record.get("consent"))
             row.license = record.get("license") or ""
-            row.language = record.get("language") or "ted"
+            row.language = record.get("language") or "ctd"
             row.prompt = record.get("prompt") or ""
             row.mic_device = record.get("mic_device") or ""
             row.note = record.get("note") or ""

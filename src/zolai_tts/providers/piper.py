@@ -46,9 +46,50 @@ from zolai_tts.voices import piper_voices_dir
 _INSTALL_HINT = (
     "Piper backend is not installed in this Python environment. "
     "piper-tts requires Python 3.12. Run: `zolai-tts setup piper` "
-    "(creates .venv-piper312 and installs piper-tts). "
+    "(creates .venv-piper312 and installs piper-tts + CPU onnxruntime). "
     "No voice model is committed; supply a real --voice .onnx path at runtime."
 )
+
+# Piper TTS is CPU-only ONNX. If onnxruntime-gpu was previously installed it
+# pulls CUDA (~500MB+) and can conflict on a CPU device. Set
+# ZOLAI_TTS_PIPER_CPU=1 to force CPU execution providers at runtime.
+PIPER_FORCE_CPU = os.getenv("ZOLAI_TTS_PIPER_CPU", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _check_onnx_cuda(python: str) -> bool:
+    """Return True if the piper venv has onnxruntime-gpu (CUDA) installed."""
+    try:
+        proc = subprocess.run(
+            [python, "-c", "import onnxruntime; print(onnxruntime.__version__)"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if proc.returncode != 0:
+            return False
+        proc2 = subprocess.run(
+            [python, "-c", "import onnxruntime as o; print(','.join(o.get_available_providers()))"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        return proc2.returncode == 0 and "CUDAExecutionProvider" in proc2.stdout
+    except Exception:
+        return False
+
+
+def _warn_cuda_if_needed(python: str) -> None:
+    """Warn once if onnxruntime-gpu is installed but Piper is CPU-only."""
+    if PIPER_FORCE_CPU:
+        return
+    try:
+        if _check_onnx_cuda(python):
+            import sys as _sys
+            print(
+                "WARNING: onnxruntime-gpu (CUDA) detected in the Piper venv, but Piper TTS is CPU-only ONNX.\n"
+                "  This wastes ~500MB+ and may conflict on a CPU device.\n"
+                "  Fix: zolai-tts setup piper --force  (reinstalls CPU onnxruntime)\n"
+                "  Or set ZOLAI_TTS_PIPER_CPU=1 to suppress this warning.",
+                file=_sys.stderr,
+            )
+    except Exception:
+        pass
 
 
 def _piper_venv_python() -> str | None:
@@ -177,7 +218,7 @@ class PiperProvider:
     def __init__(
         self,
         *,
-        language: str = "ted",
+        language: str = "ctd",
         load_voice: Callable[[str], Any] | None = None,
         bridge_mode: str = "auto",
         tone: str = "off",
@@ -194,6 +235,9 @@ class PiperProvider:
         # speaker_id). Playground style presets map onto these.
         self.params = dict(params or {})
         self._load_voice = load_voice
+        py = _piper_venv_python()
+        if py:
+            _warn_cuda_if_needed(py)
 
     @staticmethod
     def _voice_meta(voice_path: Path) -> dict[str, Any]:

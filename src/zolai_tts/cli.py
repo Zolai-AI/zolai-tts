@@ -546,11 +546,15 @@ def _setup_piper(args: argparse.Namespace) -> int:
     _print(f"Upgrading pip in {venv_dir}...")
     subprocess.run([str(py), "-m", "pip", "install", "--upgrade", "pip"], check=False)
 
-    packages = ["piper-tts"]
-    _print(f"Installing Piper packages: {' '.join(packages)}")
+    # Piper-tts is CPU-only ONNX. Install onnxruntime explicitly so we never
+    # accidentally pick up onnxruntime-gpu (which pulls CUDA and wastes ~500MB+
+    # on a CPU device). onnxruntime and onnxruntime-gpu are mutually exclusive,
+    # so this replaces a GPU build if one was previously installed.
+    packages = ["piper-tts", "onnxruntime"]
+    _print(f"Installing Piper packages: {' '.join(packages)}  (CPU onnxruntime forced)")
     proc = subprocess.run([str(py), "-m", "pip", "install", *packages], check=False)
     if proc.returncode != 0:
-        _print("Failed to install piper-tts.", err=True)
+        _print("Failed to install piper-tts / onnxruntime.", err=True)
         return proc.returncode
 
     # Verify

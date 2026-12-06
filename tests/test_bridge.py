@@ -129,7 +129,7 @@ def test_unsupported_phonemes_fall_back_for_the_target_voice() -> None:
 
 
 def test_zolai_language_codes_drive_auto_detection() -> None:
-    assert {"ted", "zolai", "zomi"} <= ZOLAI_LANGUAGE_CODES
+    assert "ctd" in ZOLAI_LANGUAGE_CODES
     assert "en" not in ZOLAI_LANGUAGE_CODES
 
 

@@ -99,7 +99,23 @@ _CATALOG_TTL = float(os.getenv("ZOLAI_TTS_CATALOG_TTL_SECONDS", "300"))
 _CACHE: dict[str, tuple[tuple[str, str], float, Any]] = {}
 
 
-_PREVIEW_DIR = Path(os.getenv("ZOLAI_TTS_PREVIEW_DIR", str(Path.home() / ".zolai-tts" / "cache" / "previews")))
+_DEFAULT_PREVIEW_DIR = Path(
+    os.getenv("ZOLAI_TTS_PREVIEW_DIR", str(Path.home() / ".zolai-tts" / "cache" / "previews"))
+)
+_PREVIEW_DIR = _DEFAULT_PREVIEW_DIR
+
+
+def _preview_dir() -> Path:
+    # Honor monkeypatch.setattr(server, "_PREVIEW_DIR", ...)
+    if _PREVIEW_DIR is not _DEFAULT_PREVIEW_DIR:
+        return Path(_PREVIEW_DIR)
+    env = os.getenv("ZOLAI_TTS_PREVIEW_DIR")
+    if env:
+        return Path(env)
+    store = os.getenv("ZOLAI_TTS_STORE_DIR")
+    if store:
+        return Path(store) / "cache" / "previews"
+    return _DEFAULT_PREVIEW_DIR
 
 
 def _catalog_cache_clear() -> None:
@@ -130,15 +146,18 @@ def _preview_cache_key(
 
 def _preview_path(key: str, ext: str = "wav") -> Path:
     """Return the path for a cached preview file."""
-    return _PREVIEW_DIR / f"{key}.{ext}"
+    return _preview_dir() / f"{key}.{ext}"
 
 
 def _prune_previews(max_age_seconds: int | None) -> None:
     """Remove preview files older than max_age_seconds."""
-    if not max_age_seconds or not _PREVIEW_DIR.is_dir():
+    if not max_age_seconds:
+        return
+    d = _preview_dir()
+    if not d.is_dir():
         return
     now = time.time()
-    for p in _PREVIEW_DIR.glob("*.wav"):
+    for p in d.glob("*.wav"):
         try:
             if now - p.stat().st_mtime > max_age_seconds:
                 p.unlink()
@@ -942,7 +961,7 @@ def create_app() -> FastAPI:
 
         started = time.time()
         if not cached:
-            _PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+            _preview_dir().mkdir(parents=True, exist_ok=True)
             options: dict[str, Any] = {"language": language}
             if model and provider in ("gemini", "openrouter", "mms"):
                 options["model"] = model
@@ -1022,11 +1041,12 @@ def create_app() -> FastAPI:
 
     @app.delete("/api/preview")
     def preview_clear(max_age_seconds: int = 0) -> Any:
-        if not _PREVIEW_DIR.is_dir():
+        d = _preview_dir()
+        if not d.is_dir():
             return {"ok": True, "deleted": 0}
         now = time.time()
         deleted = 0
-        for p in _PREVIEW_DIR.glob("*"):
+        for p in d.glob("*"):
             if not p.is_file():
                 continue
             try:

@@ -37,10 +37,6 @@ DEFAULT_MMS_MODEL = "facebook/mms-tts-ctd"
 # Common short aliases users may pass as --voice / --model.
 MMS_ALIASES: dict[str, str] = {
     "ctd": DEFAULT_MMS_MODEL,
-    "tedim": DEFAULT_MMS_MODEL,
-    "zolai": DEFAULT_MMS_MODEL,
-    "tedim-zolai": DEFAULT_MMS_MODEL,
-    "chin-tedim": DEFAULT_MMS_MODEL,
 }
 
 # A small curated set of MMS TTS models relevant to Zolai work. MMS has 1100+

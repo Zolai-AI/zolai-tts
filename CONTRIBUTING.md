@@ -20,7 +20,7 @@ pip install -e ".[dev]"
 Install optional backend deps only as needed:
 
 ```bash
-pip install -e ".[piper]"   # Piper/ONNX path
+pip install -e ".[piper]"   # Piper/ONNX path (CPU onnxruntime, no CUDA)
 pip install -e ".[mms]"     # MMS/Transformers path
 ```
 
