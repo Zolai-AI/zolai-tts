@@ -65,7 +65,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<HealthResponse>('/api/health'),
   meta: () => request<MetaResponse>('/api/meta'),
-  providers: () => request<{ ok: true; providers: ProviderInfo[] }>('/api/providers'),
+  providers: () => request<{ ok: true; providers: ProviderInfo[] }>('/api/v1/providers'),
   catalog: (name: string, refresh = true) =>
     request<{ ok: true; catalog: Catalog }>(
       `/api/providers/${encodeURIComponent(name)}/catalog${refresh ? '?refresh=true' : ''}`,
@@ -193,10 +193,10 @@ export const api = {
   },
   // zolai-core TTS (public /api/v1/tts/* surface, proxied via /api/core/tts/*)
   coreTtsHealth: () =>
-    request<{ status: string; engine: string; available_voices: number; gpu_available: boolean; supported_languages: string[]; supported_formats: string[] }>('/api/core/tts/health'),
-  coreTtsVoices: () => request<CoreVoicesResponse>('/api/core/tts/voices'),
+    request<{ status: string; engine: string; available_voices: number; gpu_available: boolean; supported_languages: string[]; supported_formats: string[] }>('/api/v1/tts/health'),
+  coreTtsVoices: () => request<CoreVoicesResponse>('/api/v1/tts/voices/local'),
   coreTtsSynthesize: (payload: CoreTtsSynthesizeRequest) =>
-    request<CoreTtsSynthesizeResponse>('/api/core/tts/synthesize', {
+    request<CoreTtsSynthesizeResponse>('/api/v1/tts/synthesize', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
