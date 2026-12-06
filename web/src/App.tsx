@@ -149,7 +149,7 @@ function StudioView() {
   const [model, setModel] = useState(() => initialSettings.model ?? '')
   const [voice, setVoice] = useState(() => initialSettings.voice ?? '')
   const [format, setFormat] = useState<string>(() => initialSettings.format ?? 'wav')
-  const [baseUrl, setBaseUrl] = useState(() => initialSettings.baseUrl ?? '')
+  const [baseUrl, setBaseUrl] = useState(() => initialSettings.baseUrl ?? 'http://localhost:8001')
   const [customModel, setCustomModel] = useState(() => initialSettings.customModel ?? '')
   const [customVoice, setCustomVoice] = useState(() => initialSettings.customVoice ?? '')
   // Default demo text is an attested Bible verse ("Jesus wept." — JHN 11:35, from
