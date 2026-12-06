@@ -61,7 +61,7 @@ from zolai_tts.core_client import (
 )
 from zolai_tts.costing import BudgetLimits, check_budget, estimate_cost
 from zolai_tts.db import Repository, get_database, new_id
-from zolai_tts.frontend.bridge import ZOLAI_LANGUAGE_CODES, respell
+from zolai_tts.frontend.bridge import ZOLAI_LANGUAGE_CODES, respell, normalize_language
 from zolai_tts.frontend.g2p import g2p, DIGRAPHS as ZOLAI_DIGRAPHS
 from zolai_tts.frontend.normalize import normalize_with_provenance
 from zolai_tts.frontend.phonemize import phonemize
@@ -90,7 +90,7 @@ _KEY_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,512}$")
 
 MAX_TEXT = int(os.getenv("ZOLAI_TTS_MAX_TEXT", "8000"))
 MAX_UPLOAD_BYTES = int(os.getenv("ZOLAI_TTS_MAX_UPLOAD", "104857600"))
-DEFAULT_LANGUAGE = "ted"
+DEFAULT_LANGUAGE = "ctd"
 
 # Credential-keyed catalog cache (Studio.catalog) — cleared whenever session
 # secrets change so a newly entered/cleared key refetches immediately.
@@ -860,11 +860,9 @@ def create_app() -> FastAPI:
     @app.post("/api/analyze")
     def analyze(payload: Annotated[dict[str, Any], Body()]) -> Any:
         text = str(payload.get("text") or "")
-        language = str(payload.get("language") or DEFAULT_LANGUAGE).strip().lower() or DEFAULT_LANGUAGE
+        language = normalize_language(payload.get("language"), DEFAULT_LANGUAGE)
         if not text.strip():
             return _err("text is required.")
-        if language not in ZOLAI_LANGUAGE_CODES:
-            language = DEFAULT_LANGUAGE
 
         normalized, provenance = normalize_with_provenance(text)
         changed = normalized != text
@@ -920,7 +918,7 @@ def create_app() -> FastAPI:
         provider = str(payload.get("provider") or "piper").strip().lower()
         voice = str(payload.get("voice") or "").strip()
         model = str(payload.get("model") or "").strip() or None
-        language = str(payload.get("language") or DEFAULT_LANGUAGE).strip().lower() or DEFAULT_LANGUAGE
+        language = normalize_language(payload.get("language"), DEFAULT_LANGUAGE)
         bridge_mode = str(payload.get("bridge_mode") or payload.get("bridge") or "auto").strip().lower()
         style = str(payload.get("style") or "").strip() or None
         raw_params = payload.get("params")
@@ -1077,7 +1075,7 @@ def create_app() -> FastAPI:
             return _err(f"Text exceeds the {cap}-character limit for this model.", status=422)
 
         meta = provider_meta(provider)
-        language = str(payload.get("language") or DEFAULT_LANGUAGE)
+        language = normalize_language(payload.get("language"), DEFAULT_LANGUAGE)
         voice = str(payload.get("voice") or "").strip()
         model = str(payload.get("model") or "").strip() or None
         fmt = str(payload.get("response_format") or "").strip().lower() or None
@@ -1411,6 +1409,7 @@ def create_app() -> FastAPI:
         note: Annotated[str, Form()] = "",
         license: Annotated[str, Form()] = "cc-by-4.0",
     ) -> Any:
+        language = normalize_language(language, DEFAULT_LANGUAGE)
         if consent.strip().lower() not in ("true", "1", "on", "yes"):
             return _err("Consent is required before a take can be contributed.", status=403)
         data = file.file.read(MAX_UPLOAD_BYTES + 1)

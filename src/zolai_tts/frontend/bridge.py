@@ -70,7 +70,31 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 #: Language codes that mean "this text is Zolai and needs the bridge".
-ZOLAI_LANGUAGE_CODES = frozenset({"ctd"})
+#: ``ctd`` is the ISO 639-3 code for Tedim (Tedim Zolai / Zomi). All other
+#: spellings are aliases that normalize to ``ctd``.
+LANGUAGE_ALIASES = {
+    "ctd": "ctd",
+    "ted": "ctd",
+    "tedim": "ctd",
+    "zolai": "ctd",
+    "zomi": "ctd",
+    "zo": "ctd",
+    "pau": "ctd",
+    "zom": "ctd",
+}
+
+ZOLAI_LANGUAGE_CODES = frozenset(LANGUAGE_ALIASES)
+
+
+def normalize_language(language, default="ctd"):
+    """Normalize any accepted Zolai language spelling to the canonical ``ctd``.
+
+    Unknown values fall back to ``default`` (``ctd``).
+    """
+    if not language:
+        return default
+    key = str(language).strip().lower()
+    return LANGUAGE_ALIASES.get(key, default)
 
 # --- grapheme → IPA tables (see module docstring for sources) ---------------
 

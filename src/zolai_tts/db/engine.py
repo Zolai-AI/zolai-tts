@@ -15,6 +15,7 @@ Extra dialect notes:
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -97,13 +98,6 @@ def build_engine(url: str) -> Engine:
             cursor.execute("PRAGMA busy_timeout=15000")
             cursor.close()
 
-        @event.listens_for(engine, "begin")
-        def _sqlite_begin(conn: Any) -> None:  # pragma: no cover - driver hook
-            # IMMEDIATE takes the write lock at BEGIN, so a concurrent writer
-            # waits on busy_timeout instead of failing instantly with
-            # "database is locked" (the deferred form cannot be retried by
-            # SQLite when a reader upgrades to a write).
-            conn.exec_driver_sql("BEGIN IMMEDIATE")
 
     return engine
 
@@ -147,8 +141,28 @@ class Database:
 
     @contextmanager
     def session(self) -> Iterator[Session]:
-        with Session(self.engine) as session:
-            yield session
+        """Yield a Session, retrying on transient SQLite lock errors.
+
+        SQLite allows one writer at a time. With WAL and busy_timeout,
+        writers normally wait for each other. Under heavy concurrency a commit
+        can still surface "database is locked"; retry before giving up so the
+        studio stays responsive instead of 502ing.
+        """
+        last_exc = None
+        for attempt in range(5):
+            try:
+                with Session(self.engine) as session:
+                    yield session
+                    return
+            except OperationalError as exc:
+                last_exc = exc
+                if "database is locked" not in str(exc):
+                    raise
+                if attempt < 4:
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                raise
+        raise last_exc
 
     def info(self) -> dict[str, Any]:
         """Non-secret connection summary (credentials always masked)."""
