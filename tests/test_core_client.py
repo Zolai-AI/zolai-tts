@@ -15,7 +15,7 @@ import urllib.request
 import pytest
 
 from zolai_tts import secrets
-from zolai_tts.core_client import CoreAuthError, CoreClient, sync_provider_overrides
+from zolai_tts.core_client import CoreAuthError, CoreClient, CoreError, sync_provider_overrides
 
 
 class FakeResponse:
@@ -174,7 +174,8 @@ class TestProviderSync:
             raise urllib.error.URLError("nope")
 
         monkeypatch.setattr(urllib.request, "urlopen", opener)
-        assert sync_provider_overrides(CoreClient(base_url="http://core.test")) == {}
+        with pytest.raises(CoreError):
+            sync_provider_overrides(CoreClient(base_url="http://core.test"))
 
     def test_provider_config_lookup(self, calls, monkeypatch):
         monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen(calls, self._rows()))

@@ -35,6 +35,13 @@ def test_gemini_default_model_preserved() -> None:
     assert cfg.model == "gemini-2.5-flash-preview-tts"
 
 
+def test_gemini_default_base_url_domain() -> None:
+    # Every product declares its correct domain; gemini resolves to the
+    # generative language host declared in catalog.py DEFAULT_GEMINI_BASE_URL.
+    cfg = resolve_audio_config(provider="gemini", cli={"voice": "Kore", "language": "zolai"})
+    assert cfg.base_url == "https://generativelanguage.googleapis.com/v1beta"
+
+
 def test_openrouter_env_base_url_and_format_precedence(monkeypatch) -> None:
     monkeypatch.setenv("ZOLAI_TTS_OPENROUTER_BASE_URL", "https://env.example/v1")
     monkeypatch.setenv("ZOLAI_TTS_OPENROUTER_RESPONSE_FORMAT", "wav")

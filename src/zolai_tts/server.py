@@ -30,10 +30,11 @@ audio bytes. API key values are never persisted, logged, or returned.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
+import json
 import os
 import re
-import hashlib
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,8 +62,9 @@ from zolai_tts.core_client import (
 )
 from zolai_tts.costing import BudgetLimits, check_budget, estimate_cost
 from zolai_tts.db import Repository, get_database, new_id
-from zolai_tts.frontend.bridge import ZOLAI_LANGUAGE_CODES, respell, normalize_language
-from zolai_tts.frontend.g2p import g2p, DIGRAPHS as ZOLAI_DIGRAPHS
+from zolai_tts.frontend.bridge import ZOLAI_LANGUAGE_CODES, normalize_language, respell
+from zolai_tts.frontend.g2p import DIGRAPHS as ZOLAI_DIGRAPHS
+from zolai_tts.frontend.g2p import g2p
 from zolai_tts.frontend.normalize import normalize_with_provenance
 from zolai_tts.frontend.phonemize import phonemize
 from zolai_tts.inference.base import ProviderError, get_provider, list_providers, provider_meta
@@ -888,7 +890,9 @@ def create_app() -> FastAPI:
         }
         vowel_reference = {v: vowel_ref[v] for v in vowels_found if v in vowel_ref}
         digraphs_found = sorted({d for d in ZOLAI_DIGRAPHS if d in normalized.lower()})
-        tone_marks_found = sorted({ch for ch in normalized if ch in "\u0300\u0301\u0302\u030c\u0304"})
+        tone_marks_found = sorted(
+            {ch for ch in normalized if ch in "\u0300\u0301\u0302\u030c\u0304"}
+        )
 
         return {
             "ok": True,
@@ -921,7 +925,9 @@ def create_app() -> FastAPI:
         voice = str(payload.get("voice") or "").strip()
         model = str(payload.get("model") or "").strip() or None
         language = normalize_language(payload.get("language"), DEFAULT_LANGUAGE)
-        bridge_mode = str(payload.get("bridge_mode") or payload.get("bridge") or "auto").strip().lower()
+        bridge_mode = (
+            str(payload.get("bridge_mode") or payload.get("bridge") or "auto").strip().lower()
+        )
         style = str(payload.get("style") or "").strip() or None
         raw_params = payload.get("params")
         params = dict(raw_params) if isinstance(raw_params, dict) else {}
@@ -930,16 +936,19 @@ def create_app() -> FastAPI:
         if not meta:
             return _err(f"Unknown provider: {provider}", status=404)
 
+        if not voice:
+            return {"ok": False, "error": "voice is required."}
+
         # Apply style preset
         resolved = resolve_params(provider, style, params)
-        effective_params = dict(resolved.get("params") or {})
+        effective_params = dict(resolved)
 
         # Bridge handling
         request_text = text
         if provider == "piper":
-            if bridge_mode == "on":
-                request_text = respell(text)
-            elif bridge_mode == "auto" and language in ZOLAI_LANGUAGE_CODES:
+            if bridge_mode == "on" or (
+                bridge_mode == "auto" and language in ZOLAI_LANGUAGE_CODES
+            ):
                 request_text = respell(text)
         elif bridge_mode == "respell":
             request_text = respell(text)

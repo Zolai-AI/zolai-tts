@@ -1,6 +1,6 @@
 # Progress Tracker
 
-**Last reviewed:** 2026-11-29 (bridge checkpoint; statuses verified against the working tree)
+**Last reviewed:** 2026-12-12 (verification pass interrupted by provider throttling; status claims below need a fresh check)
 
 Update this file after every meaningful implementation change.
 
@@ -38,6 +38,8 @@ Update this file after every meaningful implementation change.
 - Framework choice remains PROPOSED pending validation against dataset size and deployment targets (source: `docs/framework-selection.md`).
 
 ## Completed (additions)
+
+- 2026-12-12 — Verification/repair pass (preserved concurrent user edits). Files: `src/zolai_tts/db/migrations.py`, `src/zolai_tts/server.py`, `src/zolai_tts/styles.py`, `src/zolai_tts/providers/piper.py`, `src/domain/`, `tests/test_data_layer.py`, `tests/test_playground_api.py`, `tests/test_studio_api.py`, `context/progress-tracker.md`. Impact: made the SQLite schema-rebuild guard actually transactional under SQLAlchemy 2.1.9/autocommit pysqlite (explicit `BEGIN` before the DROP/CREATE pair, so a short row copy rolls back); fixed ruff import order, E501 and SIM114; converted malformed bare-text `src/domain` modules into valid docstrings; refreshed stale UI tests (`ctd` language code and `MAX_TEXT`-relative length check). Verification was not finalized: the worker was throttled before delivering a completed result; no green claim is made here.
 
 - 2026-11-29 — Zolai pronunciation bridge for English voices. Files: `src/zolai_tts/frontend/bridge.py` (NEW), `src/zolai_tts/providers/piper.py`, `src/zolai_tts/server.py`, `src/zolai_tts/inference/synthesize.py`, `tests/test_bridge.py` (NEW), `tests/test_piper_provider.py` (NEW), `tests/test_studio_api.py`, `tests/test_data_layer.py`, `web/src/App.tsx`, `web/src/lib/types.ts`, `README.md`. Impact: `bridge()` converts Zolai text to Piper `[[raw IPA]]` blocks (aspirates, `ŋ`/`ɬ`/`ʔ`, diphthongs, long vowels, pronoun glottal onsets, final-`o` glide) filtered through each voice's `phoneme_id_map` with documented fallbacks; `respell()` gives hosted providers (Gemini/OpenRouter) English-style respelling; auto-enabled for Zolai language codes on `en-*` voices, `bridge`/`tone` payload + CLI flags (`--bridge auto|on|off|respell`, `--tone off|stress`), studio Zolai-bridge selector, run metadata records `bridged_text`/word map/unsupported phonemes. Known limit: English voices cannot carry lexical tone; `stress` is a crude approximation. Real fidelity still awaits a trained Zolai voice from community recordings.
 - 2026-11-29 — Checkpoint of concurrent studio WIP (verified green in the same tree): MMS provider (`providers/mms.py`), Piper voice-library endpoints (`GET /api/piper/voices`, `POST /api/piper/voices/download`) + studio panels, S3/R2 storage backend support, price-filter settings, history/contribute/settings panels, gloss-mining scripts (`scripts/learn_from_parallel.py`, `publish_gloss_evidence.py`, `verify_glosses.py`, `self_learn.py`) + tests, Bible vocab gap-mining into `data/zolai.db` (3,040 CANDIDATE / 1,899 SUPPORTED / 12 VERIFIED). Also fixed `cli.py` `setup env` calling a removed `cmd_env_generate` (F821 NameError; now routes to `cmd_env` init) and updated stale `test_data_layer` expectations (AWS allowlist, s3 backend RuntimeError-when-unconfigured, db-status singleton reset).

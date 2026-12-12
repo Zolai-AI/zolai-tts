@@ -82,7 +82,8 @@ def _warn_cuda_if_needed(python: str) -> None:
         if _check_onnx_cuda(python):
             import sys as _sys
             print(
-                "WARNING: onnxruntime-gpu (CUDA) detected in the Piper venv, but Piper TTS is CPU-only ONNX.\n"
+                "WARNING: onnxruntime-gpu (CUDA) detected in the Piper venv, but Piper TTS is "
+                "CPU-only ONNX.\n"
                 "  This wastes ~500MB+ and may conflict on a CPU device.\n"
                 "  Fix: zolai-tts setup piper --force  (reinstalls CPU onnxruntime)\n"
                 "  Or set ZOLAI_TTS_PIPER_CPU=1 to suppress this warning.",

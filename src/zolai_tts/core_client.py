@@ -341,8 +341,5 @@ def sync_provider_overrides(client: CoreClient | None = None) -> dict[str, dict[
     model?, enabled?, tier?}}`` containing only keys the admin surface sets.
     """
     client = client or CoreClient()
-    try:
-        payload = client.list_ai_providers()
-    except (CoreError, OSError, ValueError):
-        return {}
+    payload = client.list_ai_providers()
     return overrides_from_rows(payload.get("items") or [])

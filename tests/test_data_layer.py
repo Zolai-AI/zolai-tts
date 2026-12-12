@@ -539,6 +539,8 @@ def test_rebuild_rolls_back_when_rows_are_lost(tmp_path: Path) -> None:
     def rebuild_losing_a_row(conn) -> None:
         """Same shape as migrations._rebuild_table, but drops the last row."""
         conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        if not conn.connection.driver_connection.in_transaction:
+            conn.exec_driver_sql("BEGIN")
         cursor = conn.exec_driver_sql(f"SELECT {', '.join(names)} FROM {quoted}")
         columns = [str(d[0]) for d in cursor.cursor.description]
         rows = [dict(zip(columns, values, strict=True)) for values in cursor.fetchall()][:-1]

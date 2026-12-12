@@ -25,7 +25,10 @@ PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "gemini": {
         "model": "gemini-2.5-flash-preview-tts",
-        "base_url": None,
+        # Declared domain per catalog.py DEFAULT_GEMINI_BASE_URL. The
+        # google-genai SDK defaults to this host; declaring it here keeps
+        # every product's domain explicit and consistent with openrouter.
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
         "api_key_envs": ("ZOLAI_TTS_GEMINI_API_KEY", "GEMINI_API_KEY"),
         "response_format": "wav",
         "language": "zolai",

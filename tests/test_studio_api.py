@@ -76,8 +76,8 @@ def test_health_reports_database_and_storage(client: TestClient) -> None:
 
 def test_meta_shape_is_ui_ready(client: TestClient) -> None:
     body = client.get("/api/meta").json()
-    assert {lang["code"] for lang in body["languages"]} >= {"ted", "en"}
-    assert body["default_language"] == "ted"
+    assert {lang["code"] for lang in body["languages"]} >= {"ctd", "en"}
+    assert body["default_language"] == "ctd"
     assert "wav" in body["audio_extensions"]
     assert "audio/webm" in body["recording_mimes"]
     assert body["limits"]["provider_limits"]["piper"]["note"]

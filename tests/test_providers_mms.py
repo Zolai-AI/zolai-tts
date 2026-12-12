@@ -24,8 +24,10 @@ def test_mms_is_registered_as_local_model_provider() -> None:
 
 
 def test_normalize_model_id_accepts_aliases_and_raw_ids() -> None:
-    assert _normalize_model_id("ctd") == "facebook/mms-tts-ctd"
-    assert _normalize_model_id("tedim") == "facebook/mms-tts-ctd"
+    # Every accepted Zolai/Tedim language spelling resolves to the Tedim MMS model.
+    for alias in ("ctd", "tedim", "ted", "zolai", "zomi", "zo", "pau", "zom"):
+        assert _normalize_model_id(alias) == "facebook/mms-tts-ctd", alias
+    # Raw model IDs pass through unchanged.
     assert _normalize_model_id("facebook/mms-tts-ctd") == "facebook/mms-tts-ctd"
 
 

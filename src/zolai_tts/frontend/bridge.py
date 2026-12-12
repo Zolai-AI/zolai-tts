@@ -118,6 +118,9 @@ DIGRAPHS: Mapping[str, str] = {
     "oi": "ɔɪ",  # like English "boy"
 }
 
+#: Backward-compatible alias used by frontend.ipa_research.
+DIGRAPH_IPA: Mapping[str, str] = DIGRAPHS
+
 #: Single consonant letters. Loan/rare letters follow phonetics_ipa §2.3.
 CONSONANTS: Mapping[str, str] = {
     "b": "b",

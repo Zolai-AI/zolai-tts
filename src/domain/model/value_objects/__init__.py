@@ -1,1 +1,5 @@
-"""Domain value objects.\n\nImmutable, self-validating primitives that carry semantic meaning beyond raw primitives. Each value object enforces its own invariants at construction.\n"""
+"""Domain value objects.
+
+Immutable, self-validating primitives that carry semantic meaning beyond raw primitives.
+Each value object enforces its own invariants at construction.
+"""

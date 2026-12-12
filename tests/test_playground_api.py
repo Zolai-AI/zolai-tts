@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zolai_tts.server import create_app
+from zolai_tts.server import MAX_TEXT, create_app
 
 
 @pytest.fixture()
@@ -147,7 +147,7 @@ class TestPreviewEndpoint:
         assert _preview(client, text="   ")["ok"] is False
 
     def test_long_text_rejected(self, client: TestClient) -> None:
-        result = _preview(client, text="a" * 5000)
+        result = _preview(client, text="a" * (MAX_TEXT + 1))
         assert result["status"] == 422
 
     def test_provider_error_is_502_without_run(

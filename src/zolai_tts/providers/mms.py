@@ -36,7 +36,16 @@ from zolai_tts.providers._worker import (
 DEFAULT_MMS_MODEL = "facebook/mms-tts-ctd"
 # Common short aliases users may pass as --voice / --model.
 MMS_ALIASES: dict[str, str] = {
+    # Every accepted Zolai/Tedim language spelling resolves to the same
+    # Tedim MMS model (facebook/mms-tts-ctd, ISO 639-3 ctd).
     "ctd": DEFAULT_MMS_MODEL,
+    "tedim": DEFAULT_MMS_MODEL,
+    "ted": DEFAULT_MMS_MODEL,
+    "zolai": DEFAULT_MMS_MODEL,
+    "zomi": DEFAULT_MMS_MODEL,
+    "zo": DEFAULT_MMS_MODEL,
+    "pau": DEFAULT_MMS_MODEL,
+    "zom": DEFAULT_MMS_MODEL,
 }
 
 # A small curated set of MMS TTS models relevant to Zolai work. MMS has 1100+

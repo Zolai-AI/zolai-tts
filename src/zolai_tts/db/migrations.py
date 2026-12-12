@@ -86,6 +86,13 @@ def _rebuild_table(engine: Engine, table: Any, relaxed: list[str]) -> None:
 
     with engine.begin() as conn:
         conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        # pysqlite runs in autocommit mode here (engine.py sets
+        # isolation_level=None), so engine.begin() alone does not open a
+        # database transaction before DDL. Start one explicitly so the
+        # DROP/CREATE pair rolls back together if the row-count guard fails.
+        dbapi_connection = conn.connection.driver_connection
+        if dbapi_connection is not None and not dbapi_connection.in_transaction:
+            conn.exec_driver_sql("BEGIN")
         cursor = conn.exec_driver_sql(f"SELECT {', '.join(names)} FROM {quoted}")
         columns = [str(d[0]) for d in cursor.cursor.description]
         rows = [dict(zip(columns, values, strict=True)) for values in cursor.fetchall()]
