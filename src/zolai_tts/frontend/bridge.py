@@ -89,14 +89,17 @@ ZOLAI_LANGUAGE_CODES = frozenset(LANGUAGE_ALIASES)
 def normalize_language(language, default="ctd"):
     """Normalize any accepted Zolai language spelling to the canonical ``ctd``.
 
-    Non-Zolai codes (e.g. ``my``, ``en``) are preserved as-is so callers can
-    skip Zolai-specific processing (bridge, respell, g2p) for them.
-    Empty/None falls back to ``default`` (``ctd``).
+    Zolai aliases (``ted``, ``zolai``, ``zomi`` …) map to ``ctd``. Empty input
+    falls back to ``default`` (``ctd``). Non-Zolai codes (``en``, ``my``) are
+    preserved as-is so they are not run through the Zolai bridge/respell pipeline
+    and are synthesized natively instead.
     """
     if not language:
         return default
     key = str(language).strip().lower()
-    return LANGUAGE_ALIASES.get(key, key)
+    if key in LANGUAGE_ALIASES:
+        return "ctd"
+    return key
 
 # --- grapheme → IPA tables (see module docstring for sources) ---------------
 
